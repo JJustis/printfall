@@ -1,0 +1,1392 @@
+#include "../platform/platform.h"
+#include "renderer.h"
+#include "player.h"
+#include "player_sprites.h"
+#include "checkpoint.h"
+#include "checkpoint_sprites.h"
+#include "bullet.h"
+#include "effects.h"
+#include "enemy.h"
+#include "enemy_sprites.h"
+#include "grenade.h"
+#include "whip.h"
+#include "weapon.h"
+#include "tile.h"
+#include "printer.h"
+#include "printer_sprite.h"
+#include "upgrade_sprites.h"
+#include "intro.h"
+#include "boss.h"
+#include "starfield.h"
+
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <ctime>
+#include <vector>
+
+static const float BULLET_SPEED = 800.0f;
+static const float SPREAD_ANGLE = 0.18f; // radians; total cone is +/- this
+static const float PIERCING_SPEED = 1000.0f;
+static const float BOUNCING_SPEED = 800.0f;
+static const float EXPLOSIVE_SPEED = 700.0f;
+static const int ENEMY_CONTACT_DAMAGE = 1;
+static const int ENEMY_BULLET_DAMAGE = 5;
+static const int HAZARD_DAMAGE_PER_SECOND = 40;
+static const float ENEMY_CONTACT_INVULN_TIME = 0.5f;
+static const float ENEMY_BULLET_SIZE = 10.0f;
+
+// Stomping a foe: land on its top surface to damage it and bounce off.
+static const int STOMP_DAMAGE = 20;
+static const float STOMP_BOUNCE_VELOCITY = -500.0f;
+static const float STOMP_BOUNCE_VELOCITY_HELD = -650.0f;
+static const float STOMP_FLASH_DURATION = 0.22f;
+
+static const float GRENADE_THROW_SPEED = 500.0f;
+static const int GRENADE_DAMAGE = 40;
+static const float GRENADE_SIZE = 10.0f;
+
+static const float WHIP_SWING_DURATION = 0.34f; // seconds for the animated plasma whip slash
+static const float FIRE_FLASH_DURATION = 0.09f; // muzzle flash lifetime for guns
+
+static const float TILE_SCALE = 2.0f;  // 16px source art drawn at 32px, chunky/pixelated
+static const float SPRITE_SCALE = 2.0f; // 16px character art drawn at 32px
+
+static const float CAMERA_SMOOTHING = 6.0f; // how quickly the camera eases toward the player
+
+static const float LEVEL_CLIMB_HEIGHT = 2600.0f; // vertical distance to climb per level
+static const float GANTRY_SCALE = 2.0f;
+static const float HEAD_SCALE = 2.0f;
+static const float CORE_SCALE = 2.0f;
+static const float CORE_CENTER_OFFSET = 48.0f; // source row 24 * 2
+static const float BOSS_WEAKPOINT_OFFSET_Y = PRINTER_HEAD_TOP_OFFSET + CORE_CENTER_OFFSET; // 64
+
+enum class GamePhase {
+    Playing,
+    BossFight,
+    UpgradeChoice,
+    Victory,
+};
+
+static bool aabb_overlap(float ax, float ay, float aw, float ah,
+                          float bx, float by, float bw, float bh) {
+    return ax < bx + bw && ax + aw > bx &&
+           ay < by + bh && ay + ah > by;
+}
+
+static float clamp01(float value) {
+    if (value < 0.0f) return 0.0f;
+    if (value > 1.0f) return 1.0f;
+    return value;
+}
+
+static PlayerAnim pick_animation(const Player& player) {
+    if (player.isWallSliding) {
+        return PlayerAnim::Fall;
+    }
+    if (!player.onGround) {
+        return (player.velocityY < 0.0f) ? PlayerAnim::Jump : PlayerAnim::Fall;
+    }
+    if (player.velocityX > 10.0f || player.velocityX < -10.0f) {
+        return PlayerAnim::Run;
+    }
+    return PlayerAnim::Idle;
+}
+
+static void draw_centered_text(const char* text, float centerX, float y, float scale,
+                                float r, float g, float b, float a = 1.0f) {
+    float textWidth = renderer_text_width(text, scale);
+    renderer_draw_text_screen(text, centerX - textWidth * 0.5f, y, scale, r, g, b, a);
+}
+
+static void draw_bar_screen(float x, float y, float width, float height, float fill,
+                             float r, float g, float b) {
+    fill = clamp01(fill);
+    renderer_draw_rect_screen(x - 2.0f, y - 2.0f, width + 4.0f, height + 4.0f, 0.03f, 0.03f, 0.05f, 0.85f);
+    renderer_draw_rect_screen(x, y, width, height, 0.18f, 0.18f, 0.22f, 0.95f);
+    if (fill > 0.0f) {
+        renderer_draw_rect_screen(x, y, width * fill, height, r, g, b, 1.0f);
+        renderer_draw_rect_screen(x, y, width * fill, height * 0.35f, 1.0f, 1.0f, 1.0f, 0.18f);
+    }
+}
+
+static void draw_hud(int playerHealth, int level, float climbProgress,
+                      WeaponType activeWeapon, BulletUpgrade activeUpgrade,
+                      const Boss& boss, GamePhase phase,
+                      int windowWidth, int windowHeight) {
+    // Health.
+    renderer_draw_text_screen("HP", 16.0f, 14.0f, 2.0f, 1.0f, 1.0f, 1.0f);
+    float healthFraction = (float)playerHealth / 100.0f;
+    float hr = 0.25f + (1.0f - healthFraction) * 0.7f;
+    float hg = 0.25f + healthFraction * 0.6f;
+    draw_bar_screen(52.0f, 14.0f, 150.0f, 14.0f, healthFraction, hr, hg, 0.3f);
+
+    // Weapon + upgrade readout.
+    char weaponLine[48];
+    snprintf(weaponLine, sizeof(weaponLine), "WEAPON: %s", weapon_name(activeWeapon));
+    renderer_draw_text_screen(weaponLine, 16.0f, 38.0f, 1.5f, 0.85f, 0.9f, 1.0f);
+
+    char upgradeLine[48];
+    snprintf(upgradeLine, sizeof(upgradeLine), "UPGRADE: %s", bullet_upgrade_name(activeUpgrade));
+    renderer_draw_text_screen(upgradeLine, 16.0f, 58.0f, 1.5f, 0.65f, 0.95f, 0.8f);
+
+    // Level number.
+    char levelLine[32];
+    snprintf(levelLine, sizeof(levelLine), "LEVEL %d/%d", level, BOSS_COUNT);
+    draw_centered_text(levelLine, (float)windowWidth * 0.5f, 14.0f, 2.0f, 1.0f, 0.95f, 0.8f);
+
+    // Printer / climb progress.
+    char progressLine[32];
+    snprintf(progressLine, sizeof(progressLine), "PRINTER %d%%", (int)(climbProgress * 100.0f));
+    float progressWidth = renderer_text_width(progressLine, 1.5f);
+    renderer_draw_text_screen(progressLine, (float)windowWidth - 16.0f - progressWidth, 14.0f,
+                              1.5f, 0.6f, 0.9f, 1.0f);
+    draw_bar_screen((float)windowWidth - 176.0f, 36.0f, 160.0f, 10.0f, climbProgress,
+                    0.3f, 0.75f, 1.0f);
+
+    // Boss bar (bottom of the screen so it never covers the printer head).
+    if (phase == GamePhase::BossFight) {
+        float baseY = (float)windowHeight - 92.0f;
+        float accentR = 1.0f, accentG = 0.45f, accentB = 0.35f;
+        boss_accent_color(boss.type, &accentR, &accentG, &accentB);
+
+        draw_centered_text(boss_name(boss.type), (float)windowWidth * 0.5f, baseY - 56.0f, 2.0f,
+                           accentR, accentG, accentB);
+
+        if (boss.weakPointExposed) {
+            float blink = 0.65f + 0.35f * std::sin(boss.exposureTimer * 12.0f);
+            draw_centered_text(boss_hint(boss), (float)windowWidth * 0.5f, baseY - 28.0f, 2.0f,
+                               1.0f, 0.9f, 0.3f, blink);
+        } else {
+            draw_centered_text(boss_hint(boss), (float)windowWidth * 0.5f, baseY - 28.0f, 2.0f,
+                               1.0f, 0.7f, 0.3f);
+        }
+
+        renderer_draw_text_screen("BOSS", 148.0f, baseY, 2.0f, 1.0f, 0.4f, 0.4f);
+        float bossFraction = (float)boss.health / (float)boss.maxHealth;
+        draw_bar_screen(208.0f, baseY, 304.0f, 14.0f, bossFraction, 0.95f, 0.2f, 0.2f);
+
+        if (boss.weakPointExposed) {
+            float windowFraction = boss.exposureDuration > 0.0f
+                                       ? clamp01(boss.exposureTimer / boss.exposureDuration)
+                                       : 0.0f;
+            draw_bar_screen(260.0f, baseY + 20.0f, 200.0f, 6.0f, windowFraction,
+                            1.0f, 0.85f, 0.25f);
+        } else {
+            float windowFraction = boss.stateDuration > 0.0f
+                                       ? clamp01(boss.stateTimer / boss.stateDuration)
+                                       : 0.0f;
+            draw_bar_screen(260.0f, baseY + 20.0f, 200.0f, 6.0f, windowFraction,
+                            1.0f, 0.55f, 0.2f);
+        }
+    }
+}
+
+static void draw_upgrade_choices(BulletUpgrade activeUpgrade, const SpriteTexture* upgradeIcons,
+                                  int windowWidth, int windowHeight) {
+    renderer_draw_rect_screen(0.0f, 0.0f, (float)windowWidth, (float)windowHeight,
+                              0.02f, 0.02f, 0.05f, 0.72f);
+    draw_centered_text("BOSS DEFEATED", (float)windowWidth * 0.5f, 130.0f, 2.5f,
+                       0.8f, 0.9f, 1.0f);
+    draw_centered_text("CHOOSE AN UPGRADE", (float)windowWidth * 0.5f, 172.0f, 3.0f,
+                       1.0f, 0.95f, 0.8f);
+    draw_centered_text("PRESS 1 - 4", (float)windowWidth * 0.5f, 208.0f, 1.5f,
+                       0.7f, 0.7f, 0.8f);
+
+    float cardX = 90.0f;
+    float cardW = 540.0f;
+    float cardH = 92.0f;
+    float startY = 250.0f;
+    float gap = 14.0f;
+
+    for (int i = 0; i < 4; i++) {
+        BulletUpgrade upgrade = (BulletUpgrade)(i + 1);
+        bool selected = (upgrade == activeUpgrade);
+        float y = startY + i * (cardH + gap);
+
+        renderer_draw_rect_screen(cardX, y, cardW, cardH, 0.12f, 0.14f, 0.22f, 0.96f);
+        float borderR = selected ? 1.0f : 0.35f;
+        float borderG = selected ? 0.85f : 0.55f;
+        float borderB = selected ? 0.3f : 0.8f;
+        float t = 2.0f;
+        renderer_draw_rect_screen(cardX, y, cardW, t, borderR, borderG, borderB, 1.0f);
+        renderer_draw_rect_screen(cardX, y + cardH - t, cardW, t, borderR, borderG, borderB, 1.0f);
+        renderer_draw_rect_screen(cardX, y, t, cardH, borderR, borderG, borderB, 1.0f);
+        renderer_draw_rect_screen(cardX + cardW - t, y, t, cardH, borderR, borderG, borderB, 1.0f);
+
+        char title[48];
+        snprintf(title, sizeof(title), "%d. %s", i + 1, bullet_upgrade_name(upgrade));
+        renderer_draw_text_screen(title, cardX + 22.0f, y + 16.0f, 2.5f,
+                                  1.0f, 0.95f, 0.8f);
+        renderer_draw_text_screen(bullet_upgrade_description(upgrade), cardX + 22.0f, y + 52.0f,
+                                  1.5f, 0.75f, 0.85f, 0.95f);
+        if (selected) {
+            renderer_draw_text_screen("EQUIPPED", cardX + 260.0f, y + 20.0f, 1.5f,
+                                      0.4f, 1.0f, 0.5f);
+        }
+        sprite_draw_screen(upgradeIcons[i], cardX + cardW - 78.0f, y + 20.0f, 3.0f, false);
+    }
+}
+
+// Renders the plasma whip-sword as a tapered, glowing, wavy energy lash from
+// (handX, handY) along (dirX, dirY). Shared by the idle sway and attack swing.
+static void draw_whip_strand(float handX, float handY, float dirX, float dirY, float length,
+                             float waveAmp, float wavePhase, float thicknessScale, float alpha) {
+    if (alpha <= 0.01f || length < 1.0f) return;
+    float perpX = -dirY;
+    float perpY = dirX;
+    const int SEGMENTS = 12;
+    float prevX = handX;
+    float prevY = handY;
+    for (int i = 1; i <= SEGMENTS; i++) {
+        float t = (float)i / (float)SEGMENTS;
+        float dist = length * t;
+        float wave = std::sin(t * 7.0f - wavePhase) * waveAmp * t;
+        float px = handX + dirX * dist + perpX * wave;
+        float py = handY + dirY * dist + perpY * wave;
+        float thick = (3.4f - 2.0f * t) * thicknessScale;
+        float a = alpha * (1.0f - 0.30f * t);
+        renderer_draw_line(prevX, prevY, px, py, thick * 2.6f, 0.95f, 0.25f, 0.85f, 0.25f * a);
+        renderer_draw_line(prevX, prevY, px, py, thick * 1.5f, 0.98f, 0.40f, 0.90f, 0.85f * a);
+        renderer_draw_line(prevX, prevY, px, py, thick * 0.65f, 1.0f, 0.88f, 1.0f, 0.95f * a);
+        prevX = px;
+        prevY = py;
+    }
+    renderer_draw_circle(prevX, prevY, 4.5f * thicknessScale, 1.0f, 0.65f, 0.98f, 0.55f * alpha);
+    renderer_draw_circle(prevX, prevY, 2.0f * thicknessScale, 1.0f, 1.0f, 1.0f, 0.95f * alpha);
+}
+
+static void draw_idle_whip(float handX, float handY, bool facingLeft, float time) {
+    float facing = facingLeft ? -1.0f : 1.0f;
+    float angle = -1.95f + std::sin(time * 2.3f) * 0.10f; // curling up and behind
+    float dirX = std::cos(angle) * facing;
+    float dirY = std::sin(angle);
+    float length = 43.0f + std::sin(time * 2.9f + 0.7f) * 3.0f;
+    draw_whip_strand(handX, handY, dirX, dirY, length, 3.2f, time * 4.6f, 0.95f, 0.95f);
+    renderer_draw_circle(handX, handY, 3.0f, 0.98f, 0.82f, 0.35f, 0.9f);
+}
+
+int main() {
+    PlatformWindow* window = platform_create_window("Printfall", 720, 1080);
+
+    srand((unsigned)time(nullptr));
+
+    SpriteTexture tileTexture = tile_create_platform_texture();
+    SpriteTexture spikeTexture = tile_create_spike_texture();
+    SpriteTexture breakTextures[3] = {
+        tile_create_degrade_texture(0),
+        tile_create_degrade_texture(1),
+        tile_create_degrade_texture(2),
+    };
+    PrinterSpriteSet printerSprites = printer_sprites_load();
+    SpriteTexture upgradeIcons[4] = {
+        upgrade_sprite_create(BulletUpgrade::Spread),
+        upgrade_sprite_create(BulletUpgrade::Piercing),
+        upgrade_sprite_create(BulletUpgrade::Bouncing),
+        upgrade_sprite_create(BulletUpgrade::Explosive),
+    };
+    SpriteTexture walkerTexture = enemy_sprite_create(EnemyType::Walker);
+    SpriteTexture flyerTexture = enemy_sprite_create(EnemyType::Flyer);
+    SpriteTexture turretTexture = enemy_sprite_create(EnemyType::Turret);
+    SpriteTexture centipedeHeadTexture = enemy_sprite_create_centipede_part(0);
+    SpriteTexture centipedeBodyTexture = enemy_sprite_create_centipede_part(1);
+    SpriteTexture centipedeTailTexture = enemy_sprite_create_centipede_part(2);
+    const float ENEMY_SPRITE_SCALE = 2.0f;
+
+    PlayerSpriteSet sprites = player_sprites_load();
+    Starfield starfield = starfield_create();
+    BlastSprites blasts = blast_sprites_load();
+    CheckpointSpriteSet checkpointSprites = checkpoint_sprites_load();
+    const float CP_SCALE = 2.0f;
+
+    bool introPlayed = false;
+    if (!getenv("PRINTFALL_SKIP_INTRO")) {
+        if (!intro_play(window, printerSprites, tileTexture)) {
+            platform_destroy_window(window);
+            return 0;
+        }
+        introPlayed = true;
+    }
+    float gameFadeIn = introPlayed ? 1.0f : 0.0f;
+
+    // Vertical climbing shaft: platforms are stacked going up (decreasing y).
+    // The shaft is as wide as the window so screen wraparound still applies
+    // left/right, but there is no horizontal scrolling.
+    const float shaftWidth = 720.0f;
+    const float startY = 950.0f;
+
+    bool shouldRestart = true;
+    while (shouldRestart) {
+        shouldRestart = false;
+
+        Player player = player_create(shaftWidth * 0.5f - 24.0f, startY);
+        BulletSystem bullets = bullet_system_create();
+        BulletSystem enemyBullets = bullet_system_create();
+        GrenadeSystem grenades = grenade_system_create();
+        EnemySystem enemies = enemy_system_create();
+        ExplosionSystem explosions = {};
+        CheckpointSystem checkpoints = checkpoint_system_create();
+        int normalPlatformsSinceCheckpoint = 0;
+
+        std::vector<Platform> platforms = {
+            { 0.0f, 1020.0f, shaftWidth, 60.0f },      // starting floor
+            { 80.0f, 880.0f, 220.0f, 24.0f },
+            { 420.0f, 760.0f, 220.0f, 24.0f },
+        };
+
+        Printer printer = printer_create(shaftWidth * 0.5f, startY - 220.0f);
+        Boss boss = boss_create(boss_type_for_level(1), 1);
+
+        double lastTime = platform_get_time_seconds();
+        float cameraY = startY - 1080.0f * 0.5f; // starts centered on the player
+
+        int playerHealth = 100;
+        float playerInvulnTimer = 0.0f;
+
+        WeaponType activeWeapon = WeaponType::Bullet;
+        BulletUpgrade activeUpgrade = BulletUpgrade::Spread;
+        float whipCooldownTimer = 0.0f;
+        float whipSwingTimer = 0.0f;
+        float whipAimDirX = 1.0f;
+        float whipAimDirY = 0.0f;
+        float fireFlashTimer = 0.0f;
+        float fireFlashDirX = 1.0f;
+        float fireFlashDirY = 0.0f;
+        float playerAirTime = 0.0f;
+
+        GamePhase phase = GamePhase::Playing;
+        bool paused = false;
+        int level = 1;
+        float levelStartY = startY;
+        float levelEndY = levelStartY - LEVEL_CLIMB_HEIGHT;
+        float bestPlayerY = startY;
+        float elapsedTime = 0.0f;
+
+        float lastSafeX = player.x;
+        float lastSafeY = player.y;
+        float bossRespawnX = player.x;
+        float bossRespawnY = player.y;
+        float stompFlashTimer = 0.0f;
+        float stompFlashX = 0.0f;
+        float stompFlashY = 0.0f;
+
+        if (const char* testBoss = getenv("PRINTFALL_TEST_BOSS")) {
+            int idx = atoi(testBoss);
+            if (idx >= 1 && idx <= BOSS_COUNT) {
+                level = idx;
+                levelStartY = startY - (float)(idx - 1) * LEVEL_CLIMB_HEIGHT;
+                levelEndY = levelStartY - LEVEL_CLIMB_HEIGHT;
+                boss = boss_create(boss_type_for_level(level), level);
+                int w, h;
+                platform_get_window_size(window, &w, &h);
+                float floorY = levelEndY + 170.0f;
+                platforms.push_back({ shaftWidth * 0.5f - 140.0f, floorY, 280.0f, 24.0f });
+                player.x = shaftWidth * 0.5f - player.width * 0.5f;
+                player.y = floorY - player.height - 1.0f;
+                player.velocityX = 0.0f;
+                player.velocityY = 0.0f;
+                bestPlayerY = levelEndY;
+                cameraY = player.y + player.height * 0.5f - (float)h * 0.5f;
+                lastSafeX = player.x;
+                lastSafeY = player.y;
+            }
+        }
+
+        while (platform_pump_events(window)) {
+            double currentTime = platform_get_time_seconds();
+            double deltaTime = currentTime - lastTime;
+            lastTime = currentTime;
+            if (deltaTime > 0.05) deltaTime = 0.05; // avoid huge physics steps after a hitch
+            float dt = (float)deltaTime;
+
+            if (gameFadeIn > 0.0f) {
+                gameFadeIn -= dt / 0.7f;
+                if (gameFadeIn < 0.0f) gameFadeIn = 0.0f;
+            }
+
+            int width, height;
+            platform_get_window_size(window, &width, &height);
+
+            const InputState& input = platform_get_input(window);
+
+            if (input.restartPressed) {
+                shouldRestart = true;
+                break;
+            }
+            if (input.pausePressed) {
+                paused = !paused;
+            }
+
+            if (!paused) {
+                elapsedTime += dt;
+
+                if (phase == GamePhase::UpgradeChoice) {
+                    if (input.numberPressed >= 1 && input.numberPressed <= 4) {
+                        activeUpgrade = (BulletUpgrade)input.numberPressed;
+                        level++;
+                        levelStartY = levelEndY;
+                        levelEndY = levelStartY - LEVEL_CLIMB_HEIGHT;
+                        bestPlayerY = player.y;
+                        playerHealth += 20;
+                        if (playerHealth > 100) playerHealth = 100;
+                        boss = boss_create(boss_type_for_level(level), level);
+                        bossRespawnX = player.x;
+                        bossRespawnY = player.y;
+                        phase = GamePhase::Playing;
+                    }
+                } else if (phase == GamePhase::Victory) {
+                    // Frozen until the player restarts with R.
+                } else {
+                    platform_system_update(platforms.data(), (int)platforms.size(), dt);
+
+                    const InputState& liveInput = input;
+                    player_update(player, liveInput, platforms.data(), (int)platforms.size(), dt, shaftWidth);
+
+                    if (player.onGround) {
+                        playerAirTime = 0.0f;
+                    } else {
+                        playerAirTime += dt;
+                    }
+
+                    // Camera simply follows the player vertically, keeping them in view.
+                    float targetCameraY = player.y + player.height * 0.5f - (float)height * 0.5f;
+                    cameraY += (targetCameraY - cameraY) * CAMERA_SMOOTHING * dt;
+
+                    // Mouse position is in window coordinates; convert to world space.
+                    float aimWorldX = input.mouseX;
+                    float aimWorldY = input.mouseY + cameraY;
+
+                    float playerCenterX = player.x + player.width * 0.5f;
+                    float playerCenterY = player.y + player.height * 0.5f;
+
+                    if (input.weaponCyclePressed) {
+                        activeWeapon = weapon_next(activeWeapon);
+                    }
+                    if (input.upgradeCyclePressed) {
+                        activeUpgrade = bullet_upgrade_next(activeUpgrade);
+                    }
+
+                    if (whipCooldownTimer > 0.0f) {
+                        whipCooldownTimer -= dt;
+                    }
+                    if (whipSwingTimer > 0.0f) {
+                        whipSwingTimer -= dt;
+                        if (whipSwingTimer < 0.0f) whipSwingTimer = 0.0f;
+                    }
+                    if (fireFlashTimer > 0.0f) {
+                        fireFlashTimer -= dt;
+                        if (fireFlashTimer < 0.0f) fireFlashTimer = 0.0f;
+                    }
+
+                    if (input.firePressed) {
+                        float dirX = aimWorldX - playerCenterX;
+                        float dirY = aimWorldY - playerCenterY;
+                        float length = std::sqrt(dirX * dirX + dirY * dirY);
+
+                        if (length > 0.001f) {
+                            dirX /= length;
+                            dirY /= length;
+
+                            // Turn to face the aim direction when attacking.
+                            player.facingLeft = dirX < 0.0f;
+
+                            switch (activeWeapon) {
+                                case WeaponType::Bullet:
+                                    fireFlashTimer = FIRE_FLASH_DURATION;
+                                    fireFlashDirX = dirX;
+                                    fireFlashDirY = dirY;
+                                    switch (activeUpgrade) {
+                                        case BulletUpgrade::Spread: {
+                                            float signs[3] = { -1.0f, 0.0f, 1.0f };
+                                            for (float sign : signs) {
+                                                float angle = sign * SPREAD_ANGLE;
+                                                float sx = dirX * std::cos(angle) - dirY * std::sin(angle);
+                                                float sy = dirX * std::sin(angle) + dirY * std::cos(angle);
+                                                bullet_system_spawn(bullets, playerCenterX, playerCenterY,
+                                                                    sx * BULLET_SPEED, sy * BULLET_SPEED,
+                                                                    BulletUpgrade::Spread, 7);
+                                            }
+                                            break;
+                                        }
+                                        case BulletUpgrade::Piercing:
+                                            bullet_system_spawn(bullets, playerCenterX, playerCenterY,
+                                                                dirX * PIERCING_SPEED, dirY * PIERCING_SPEED,
+                                                                BulletUpgrade::Piercing, 12);
+                                            break;
+                                        case BulletUpgrade::Bouncing:
+                                            bullet_system_spawn(bullets, playerCenterX, playerCenterY,
+                                                                dirX * BOUNCING_SPEED, dirY * BOUNCING_SPEED,
+                                                                BulletUpgrade::Bouncing, 10);
+                                            break;
+                                        case BulletUpgrade::Explosive:
+                                            bullet_system_spawn(bullets, playerCenterX, playerCenterY,
+                                                                dirX * EXPLOSIVE_SPEED, dirY * EXPLOSIVE_SPEED,
+                                                                BulletUpgrade::Explosive, 12);
+                                            break;
+                                        default:
+                                            break;
+                                    }
+                                    break;
+                                case WeaponType::Grenade:
+                                    grenade_system_throw(grenades, playerCenterX, playerCenterY,
+                                                          dirX * GRENADE_THROW_SPEED, dirY * GRENADE_THROW_SPEED, false);
+                                    fireFlashTimer = FIRE_FLASH_DURATION;
+                                    fireFlashDirX = dirX;
+                                    fireFlashDirY = dirY;
+                                    break;
+                                case WeaponType::StickyBomb:
+                                    grenade_system_throw(grenades, playerCenterX, playerCenterY,
+                                                          dirX * GRENADE_THROW_SPEED, dirY * GRENADE_THROW_SPEED, true);
+                                    fireFlashTimer = FIRE_FLASH_DURATION;
+                                    fireFlashDirX = dirX;
+                                    fireFlashDirY = dirY;
+                                    break;
+                                case WeaponType::Whip:
+                                    if (whipCooldownTimer <= 0.0f) {
+                                        whip_attack(enemies, playerCenterX, playerCenterY, aimWorldX, aimWorldY, &explosions);
+                                        if (phase == GamePhase::BossFight) {
+                                            float hitX = playerCenterX + dirX * WHIP_RANGE;
+                                            float hitY = playerCenterY + dirY * WHIP_RANGE;
+                                            boss_apply_area_damage(boss, hitX, hitY, 30.0f, WHIP_DAMAGE);
+                                        }
+                                        whipCooldownTimer = WHIP_COOLDOWN;
+                                        whipSwingTimer = WHIP_SWING_DURATION;
+                                        whipAimDirX = dirX;
+                                        whipAimDirY = dirY;
+                                    }
+                                    break;
+                                default:
+                                    break;
+                            }
+                        }
+                    }
+
+                    bullet_system_update(bullets, platforms.data(), (int)platforms.size(), dt);
+                    bullet_system_update(enemyBullets, nullptr, 0, dt);
+                    grenade_system_update(grenades, platforms.data(), (int)platforms.size(), enemies, dt);
+                    enemy_system_update(enemies, enemyBullets, platforms.data(), (int)platforms.size(),
+                                         dt, playerCenterX, playerCenterY);
+                    enemy_system_handle_bullet_hits(enemies, bullets, explosions);
+                    explosion_system_update(explosions, dt);
+
+                    if (phase == GamePhase::Playing) {
+                        size_t platformsBefore = platforms.size();
+                        printer_update(printer, platforms, enemies, cameraY, shaftWidth,
+                                       playerCenterX, playerCenterY, level, dt);
+                        // Every few newly printed stable platforms gets a checkpoint terminal.
+                        for (size_t pi = platformsBefore; pi < platforms.size(); pi++) {
+                            const Platform& np = platforms[pi];
+                            if (np.type != PlatformType::Normal) continue;
+                            normalPlatformsSinceCheckpoint++;
+                            if (normalPlatformsSinceCheckpoint >= 3) {
+                                normalPlatformsSinceCheckpoint = 0;
+                                checkpoint_system_add(checkpoints, np.x, np.y, np.width,
+                                                      (float)checkpointSprites.width * CP_SCALE,
+                                                      (float)checkpointSprites.height * CP_SCALE,
+                                                      player.width, player.height);
+                            }
+                        }
+                    } else {
+                        printer_sweep(printer, shaftWidth, dt);
+                    }
+
+                    // Grenade explosions damage any enemy within the blast radius,
+                    // and the boss weak point if it is exposed nearby.
+                    for (int g = 0; g < MAX_GRENADES; g++) {
+                        const Grenade& grenade = grenades.grenades[g];
+                        if (!grenade.exploded) continue;
+
+                        explosion_system_spawn(explosions, grenade.x, grenade.y, grenade.explosionRadius);
+
+                        if (phase == GamePhase::BossFight) {
+                            boss_apply_area_damage(boss, grenade.x, grenade.y,
+                                                   grenade.explosionRadius, GRENADE_DAMAGE);
+                        }
+
+                        for (int e = 0; e < MAX_ENEMIES; e++) {
+                            Enemy& enemy = enemies.enemies[e];
+                            if (!enemy.active) continue;
+                            enemy_system_area_damage(enemy, grenade.x, grenade.y,
+                                                     grenade.explosionRadius, GRENADE_DAMAGE,
+                                                     &explosions);
+                        }
+                    }
+
+                    // Boss fight state updates.
+                    if (phase == GamePhase::BossFight) {
+                        boss_apply_bullet_hits(boss, bullets, explosions);
+                        boss_update(boss, dt, cameraY, shaftWidth, playerCenterX, playerCenterY,
+                                    printer.x);
+
+                        if (boss.health <= 0) {
+                            boss_clear_attacks(boss);
+                            boss.weakPointExposed = false;
+                            boss.state = BossState::Dormant;
+                            boss_spawn_death_explosions(boss, explosions);
+                            phase = (level >= BOSS_COUNT) ? GamePhase::Victory
+                                                          : GamePhase::UpgradeChoice;
+                        }
+                    }
+
+                    // Level completion: reaching the target height starts the boss fight.
+                    if (phase == GamePhase::Playing) {
+                        if (player.y < bestPlayerY) bestPlayerY = player.y;
+                        if (bestPlayerY <= levelEndY) {
+                            for (int i = 0; i < MAX_ENEMIES; i++) {
+                                enemies.enemies[i].active = false;
+                            }
+                            bossRespawnX = player.onGround ? player.x : lastSafeX;
+                            bossRespawnY = player.onGround ? player.y : lastSafeY;
+                            boss_begin_fight(boss);
+                            phase = GamePhase::BossFight;
+                        }
+                    }
+
+                    if (player.onGround && !player.tookHazardDamageThisFrame && phase == GamePhase::Playing) {
+                        lastSafeX = player.x;
+                        lastSafeY = player.y;
+                    }
+
+                    // Checkpoint terminals: touching one arms it as the respawn point.
+                    if (phase == GamePhase::Playing || phase == GamePhase::BossFight) {
+                        if (checkpoint_system_update(checkpoints, player, dt)) {
+                            const Checkpoint* armed = checkpoint_system_active(checkpoints);
+                            if (armed) {
+                                lastSafeX = armed->respawnX;
+                                lastSafeY = armed->respawnY;
+                            }
+                        }
+                    }
+
+                    if (stompFlashTimer > 0.0f) {
+                        stompFlashTimer -= dt;
+                        if (stompFlashTimer < 0.0f) stompFlashTimer = 0.0f;
+                    }
+
+                    // Stomping: falling onto the top of a foe damages it and bounces
+                    // the player upward instead of hurting them. Holding jump gives
+                    // a higher rebound, and the double jump is refreshed.
+                    bool stompedThisFrame = false;
+                    if (player.velocityY > 0.0f) {
+                        float prevBottom = player.y + player.height - player.velocityY * dt;
+                        float stompHitX = 0.0f;
+                        float stompHitY = 0.0f;
+                        if (enemy_system_stomp(enemies, player.x, player.y, player.width,
+                                               player.height, prevBottom, STOMP_DAMAGE,
+                                               explosions, &stompHitX, &stompHitY)) {
+                            player.velocityY = input.jump ? STOMP_BOUNCE_VELOCITY_HELD
+                                                          : STOMP_BOUNCE_VELOCITY;
+                            player.onGround = false;
+                            player.timeSinceGrounded = 0.0f;
+                            player.hasDoubleJumpAvailable = true;
+                            stompedThisFrame = true;
+                            stompFlashTimer = STOMP_FLASH_DURATION;
+                            stompFlashX = stompHitX;
+                            stompFlashY = stompHitY;
+                        }
+                    }
+
+                    // Enemy contact damage and enemy bullet damage against the player,
+                    // with brief invulnerability after any hit (or while rolling).
+                    if (stompedThisFrame) {
+                        // Bounced cleanly off a foe; no contact damage this frame.
+                    } else if (playerInvulnTimer > 0.0f) {
+                        playerInvulnTimer -= dt;
+                    } else if (player.isInvulnerable) {
+                        // Rolling: no damage, but don't advance the normal hit-invuln timer.
+                    } else {
+                        bool wasHit = false;
+
+                        for (int i = 0; i < MAX_ENEMIES; i++) {
+                            const Enemy& enemy = enemies.enemies[i];
+                            if (!enemy.active) continue;
+                            if (enemy_system_overlaps_box(enemy, player.x, player.y,
+                                                          player.width, player.height)) {
+                                playerHealth -= ENEMY_CONTACT_DAMAGE;
+                                wasHit = true;
+                                break;
+                            }
+                        }
+
+                        if (!wasHit) {
+                            for (int i = 0; i < MAX_BULLETS; i++) {
+                                Bullet& bullet = enemyBullets.bullets[i];
+                                if (!bullet.active) continue;
+                                if (aabb_overlap(player.x, player.y, player.width, player.height,
+                                                  bullet.x, bullet.y, 1.0f, 1.0f)) {
+                                    playerHealth -= ENEMY_BULLET_DAMAGE;
+                                    bullet.active = false;
+                                    wasHit = true;
+                                    break;
+                                }
+                            }
+                        }
+
+                        if (!wasHit && phase == GamePhase::BossFight) {
+                            int bossHitDamage = 0;
+                            if (boss_hazard_hits_player(boss, player.x, player.y,
+                                                        player.width, player.height,
+                                                        &bossHitDamage) ||
+                                boss_shot_hits_player(boss, player.x, player.y,
+                                                      player.width, player.height,
+                                                      &bossHitDamage)) {
+                                playerHealth -= bossHitDamage;
+                                wasHit = true;
+                            }
+                        }
+
+                        if (!wasHit && player.tookHazardDamageThisFrame) {
+                            playerHealth -= (int)(HAZARD_DAMAGE_PER_SECOND * dt);
+                            wasHit = true;
+                        }
+
+                        if (wasHit) {
+                            playerInvulnTimer = ENEMY_CONTACT_INVULN_TIME;
+                        }
+                    }
+
+                    if (playerHealth <= 0) {
+                        if (phase == GamePhase::BossFight) {
+                            // Boss fights restart at the arena entrance with attacks cleared.
+                            player.x = bossRespawnX;
+                            player.y = bossRespawnY;
+                            boss_clear_attacks(boss);
+                            playerHealth = 100;
+                            playerInvulnTimer = 2.0f;
+                        } else {
+                            // Respawn at the active checkpoint, or last safe footing if none.
+                            const Checkpoint* activeCheckpoint = checkpoint_system_active(checkpoints);
+                            if (activeCheckpoint) {
+                                player.x = activeCheckpoint->respawnX;
+                                player.y = activeCheckpoint->respawnY;
+                            } else {
+                                player.x = lastSafeX;
+                                player.y = lastSafeY;
+                            }
+                            playerHealth = 100;
+                            playerInvulnTimer = 1.0f;
+                        }
+                        player.velocityX = 0.0f;
+                        player.velocityY = 0.0f;
+                        player.isRolling = false;
+                        player.isInvulnerable = false;
+                        player.isLedgeGrabbing = false;
+                        player.isWallSliding = false;
+                    }
+                }
+            } else {
+                (void)dt;
+            }
+
+            renderer_begin_frame(width, height, 0.0f, cameraY);
+            starfield_draw(starfield, cameraY, elapsedTime, width, height);
+
+            float scaffoldHeight = tile_platform_visual_height(TILE_SCALE);
+
+            for (const Platform& plat : platforms) {
+                if (plat.broken) {
+                    // Flicker back into view during the last moment before respawning.
+                    bool reappearing = plat.respawnTimer >= 0.0f && plat.respawnTimer < 0.6f &&
+                                        std::fmod(plat.respawnTimer, 0.15f) < 0.075f;
+                    if (reappearing) {
+                        renderer_draw_rect(plat.x, plat.y, plat.width, scaffoldHeight, 0.7f, 0.7f, 0.8f, 0.5f);
+                    }
+                    continue;
+                }
+
+                switch (plat.type) {
+                    case PlatformType::Normal:
+                        tile_draw_platform(tileTexture, plat.x, plat.y, plat.width, plat.height, TILE_SCALE);
+                        break;
+                    case PlatformType::Bouncy:
+                        tile_draw_platform(tileTexture, plat.x, plat.y, plat.width, plat.height, TILE_SCALE);
+                        renderer_draw_rect(plat.x, plat.y, plat.width, 4.0f, 0.9f, 0.7f, 0.1f);
+                        break;
+                    case PlatformType::Moving:
+                        tile_draw_platform(tileTexture, plat.x, plat.y, plat.width, plat.height, TILE_SCALE);
+                        renderer_draw_rect(plat.x, plat.y, plat.width, 4.0f, 0.3f, 0.6f, 0.9f);
+                        break;
+                    case PlatformType::Breakable: {
+                        if (plat.breakTimer >= 0.0f) {
+                            // Fuse burning: the platform visibly cracks, crumbles and sheds
+                            // glowing embers instead of flashing a flat red overlay.
+                            float progress = clamp01(1.0f - plat.breakTimer / BREAKABLE_FUSE_TIME);
+                            int stage = (int)(progress * 3.0f);
+                            if (stage > 2) stage = 2;
+
+                            renderer_draw_rect(plat.x, plat.y, plat.width, scaffoldHeight,
+                                               1.0f, 0.4f, 0.15f, 0.03f + 0.06f * progress);
+
+                            float jitter = 0.5f + 1.8f * progress;
+                            float jx = std::sin(elapsedTime * (55.0f + 35.0f * progress) + plat.x * 0.1f) * jitter;
+                            float jy = std::cos(elapsedTime * (47.0f + 30.0f * progress) + plat.y * 0.13f) * jitter * 0.5f;
+
+                            tile_draw_platform(breakTextures[stage], plat.x + jx, plat.y + jy,
+                                               plat.width, plat.height, TILE_SCALE);
+
+                            // Pixel debris and embers tumbling off the failing scaffold.
+                            int debrisCount = 4 + stage * 4;
+                            for (int d = 0; d < debrisCount; d++) {
+                                float h1 = std::sin((float)d * 12.9898f + plat.x * 0.013f) * 43758.5453f;
+                                h1 = h1 - std::floor(h1);
+                                float h2 = std::sin((float)d * 78.233f + plat.y * 0.017f) * 24634.6345f;
+                                h2 = h2 - std::floor(h2);
+                                float fall = std::fmod(elapsedTime * (70.0f + 90.0f * h2) + h1 * 150.0f, 150.0f);
+                                float px = plat.x + h1 * plat.width + std::sin(elapsedTime * 9.0f + (float)d) * 3.0f;
+                                float py = plat.y - 6.0f + h2 * (scaffoldHeight - 10.0f) + fall;
+                                float life = 1.0f - fall / 150.0f;
+                                if (d % 3 == 0) {
+                                    renderer_draw_rect(px, py, 4.0f, 4.0f, 1.0f, 0.72f, 0.30f, 0.9f * life);
+                                } else if (d % 3 == 1) {
+                                    renderer_draw_rect(px, py, 2.0f, 2.0f, 0.50f, 0.55f, 0.68f, 0.85f * life);
+                                } else {
+                                    renderer_draw_rect(px, py, 2.0f, 2.0f, 1.0f, 0.42f, 0.20f, 0.9f * life);
+                                }
+                            }
+                        } else {
+                            tile_draw_platform(tileTexture, plat.x, plat.y, plat.width, plat.height, TILE_SCALE);
+                        }
+                        break;
+                    }
+                    case PlatformType::Spikes: {
+                        float pulse = 0.5f + 0.5f * std::sin(elapsedTime * 6.0f);
+                        renderer_draw_rect(plat.x, plat.y - 3.0f, plat.width, 8.0f,
+                                           1.0f, 0.35f, 0.15f, 0.10f + 0.10f * pulse);
+                        tile_draw_spike_platform(spikeTexture, plat.x, plat.y, plat.width, TILE_SCALE);
+                        break;
+                    }
+                    case PlatformType::Popup: {
+                        float reveal = plat.popupReveal();
+                        float pulse = 0.5f + 0.5f * std::sin(elapsedTime * 9.0f);
+                        bool warn = reveal <= 0.001f && plat.popupWarn();
+
+                        // See-through ghost scaffold: the background shows through it.
+                        if (reveal <= 0.001f) {
+                            // Pushed in: just a faint see-through silhouette in the slot.
+                            tile_draw_platform_pop(tileTexture, plat.x, plat.y, plat.width, TILE_SCALE,
+                                                   1.0f, 0.16f + 0.08f * pulse);
+                        } else {
+                            float drawReveal = reveal > 1.0f ? 1.0f : reveal;
+                            float overshoot = reveal > 1.0f ? (reveal - 1.0f) * 16.0f : 0.0f;
+                            float drawY = plat.y - overshoot;
+                            float alpha = 0.62f;
+                            if (drawReveal < 1.0f) alpha = 0.62f * (0.5f + 0.5f * drawReveal);
+                            tile_draw_platform_pop(tileTexture, plat.x, drawY, plat.width, TILE_SCALE,
+                                                   drawReveal, alpha);
+                            if (drawReveal < 1.0f) {
+                                // Hot edge on the sliding end while extending/retracting.
+                                float edgeY = drawY + scaffoldHeight * drawReveal;
+                                renderer_draw_rect(plat.x, edgeY - 2.0f, plat.width, 4.0f,
+                                                   0.55f, 0.40f, 1.0f, 0.85f);
+                                renderer_draw_rect(plat.x, edgeY - 0.5f, plat.width, 1.5f,
+                                                   0.90f, 0.85f, 1.0f, 0.95f);
+                            } else {
+                                // Violet top trim marks it as a retractable ghost platform.
+                                renderer_draw_rect(plat.x, drawY, plat.width, 2.0f,
+                                                   0.62f, 0.45f, 1.0f, 0.75f + 0.2f * pulse);
+                            }
+                        }
+
+                        // Recessed slot at the platform's top edge: dark plate with
+                        // a dashed track that glows when the platform is about to pop.
+                        renderer_draw_rect(plat.x - 2.0f, plat.y, plat.width + 4.0f, 8.0f,
+                                           0.05f, 0.06f, 0.09f, 0.95f);
+                        renderer_draw_rect(plat.x, plat.y + 2.0f, plat.width, 4.0f,
+                                           0.20f, 0.24f, 0.32f, 1.0f);
+                        float dR = warn ? 0.85f : 0.48f;
+                        float dG = warn ? 0.90f : 0.38f;
+                        float dB = warn ? 1.00f : 0.88f;
+                        float dA = warn ? (0.45f + 0.55f * pulse) : 0.7f;
+                        for (float dx = 4.0f; dx < plat.width - 8.0f; dx += 16.0f) {
+                            renderer_draw_rect(plat.x + dx, plat.y + 3.0f, 8.0f, 2.0f, dR, dG, dB, dA);
+                        }
+                        break;
+                    }
+                }
+            }
+
+            // Checkpoint terminals sitting on their platforms.
+            for (const Checkpoint& cp : checkpoints.checkpoints) {
+                if (cp.active) {
+                    float pulse = 0.5f + 0.5f * std::sin(elapsedTime * 7.0f);
+                    float screenX = cp.x + 3.0f * CP_SCALE - 4.0f;
+                    float screenY = cp.y + 5.0f * CP_SCALE - 4.0f;
+                    renderer_draw_rect(screenX, screenY, 10.0f * CP_SCALE + 8.0f, 7.0f * CP_SCALE + 8.0f,
+                                       0.35f, 1.0f, 0.6f, 0.06f + 0.08f * pulse);
+                }
+                const SpriteTexture& cpTex = checkpoint_sprites_get_frame(checkpointSprites, cp.active, elapsedTime);
+                sprite_draw(cpTex, cp.x, cp.y, CP_SCALE, false);
+
+                if (cp.activateFlash > 0.0f) {
+                    float fp = 1.0f - clamp01(cp.activateFlash / 0.3f);
+                    int ff = (int)(fp * 3.0f);
+                    if (ff > 2) ff = 2;
+                    float fs = 2.2f + 1.4f * fp;
+                    float fsize = 16.0f * fs;
+                    float fcx = cp.x + cp.width * 0.5f;
+                    float fcy = cp.y + 6.0f * CP_SCALE;
+                    sprite_draw(blasts.hit[ff], fcx - fsize * 0.5f, fcy - fsize * 0.5f, fs);
+                }
+            }
+
+            // Platform being printed: appears bottom-up under the nozzle with
+            // an ink beam connecting it to the print head.
+            if (printer.hasPendingPlatform && phase == GamePhase::Playing) {
+                const Platform& pp = printer.pendingPlatform;
+                float nozzleY = cameraY + PRINTER_NOZZLE_OFFSET_Y;
+
+                const SpriteTexture& pendingTexture =
+                    (pp.type == PlatformType::Spikes) ? spikeTexture : tileTexture;
+                tile_draw_platform_partial(pendingTexture, pp.x, pp.y, pp.width, pp.height,
+                                           TILE_SCALE, printer.printProgress);
+
+                float pendingVisualHeight = (float)pendingTexture.height * TILE_SCALE;
+                float sliceTop = pp.y + pendingVisualHeight * (1.0f - printer.printProgress);
+                if (sliceTop > nozzleY) {
+                    float beamLen = sliceTop - nozzleY;
+                    renderer_draw_rect(printer.x - 2.5f, nozzleY, 5.0f, beamLen,
+                                       0.35f, 0.9f, 1.0f, 0.35f);
+                    renderer_draw_rect(printer.x - 1.0f, nozzleY, 2.0f, beamLen,
+                                       0.85f, 1.0f, 1.0f, 0.85f);
+                }
+
+                // Hot material glow along the growing edge.
+                renderer_draw_rect(pp.x, sliceTop - 2.0f, pp.width, 4.0f,
+                                   0.5f, 1.0f, 1.0f, 0.8f);
+                renderer_draw_rect(pp.x, sliceTop - 1.0f, pp.width, 2.0f,
+                                   0.9f, 1.0f, 1.0f, 0.95f);
+            }
+
+            // Riveted gantry guide spanning the top of the screen.
+            float gantryDrawSize = printerSprites.gantryTileWidth * GANTRY_SCALE;
+            for (int i = 0; i < 23; i++) {
+                sprite_draw(printerSprites.gantryTile, (float)i * gantryDrawSize, cameraY,
+                            GANTRY_SCALE, false);
+            }
+
+            const bool showingPrinterBoss = (boss.type == BossType::PrinterCore);
+            const bool printerCoreActive = phase == GamePhase::BossFight && showingPrinterBoss &&
+                                           boss.weakPointExposed;
+
+            if (phase == GamePhase::Playing || showingPrinterBoss) {
+                // Print head carriage, pinned near the top of the screen, sweeping across it.
+                float printerDrawY = cameraY + PRINTER_HEAD_TOP_OFFSET + std::sin(printer.bobTime) * 2.0f;
+                float headDrawW = printerSprites.headWidth * HEAD_SCALE;
+                float headDrawX = printer.x - headDrawW * 0.5f;
+                sprite_draw(printerSprites.head, headDrawX, printerDrawY, HEAD_SCALE, false);
+
+                // Boss core set into the carriage face.
+                float coreSize = printerSprites.coreSize * CORE_SCALE;
+                float coreX = printer.x - coreSize * 0.5f;
+                float coreY = printerDrawY + (CORE_CENTER_OFFSET - coreSize * 0.5f);
+
+                BossCoreFrame coreFrame = BossCoreFrame::Closed;
+                if (printerCoreActive) {
+                    coreFrame = boss.hitFlashTimer > 0.0f ? BossCoreFrame::Hit
+                                                           : BossCoreFrame::Exposed;
+                    float pulse = 0.5f + 0.5f * std::sin(elapsedTime * 8.0f);
+                    renderer_draw_circle(boss.x, boss.y, 30.0f + pulse * 4.0f,
+                                         1.0f, 0.45f, 0.1f, 0.22f);
+                    renderer_draw_circle(boss.x, boss.y, 20.0f, 1.0f, 0.7f, 0.2f, 0.18f);
+                }
+
+                sprite_draw(printerSprites.core[(int)coreFrame], coreX, coreY, CORE_SCALE, false);
+
+                if (printerCoreActive) {
+                    // Damage cracks radiate out from the core as health drops.
+                    float healthFraction = (float)boss.health / (float)boss.maxHealth;
+                    int cracks = (int)((1.0f - healthFraction) * 7.0f);
+                    for (int i = 0; i < cracks; i++) {
+                        float angle = (float)i * 1.9f + 0.4f;
+                        for (int step = 0; step < 2; step++) {
+                            float dist = step == 0 ? 14.0f : 21.0f;
+                            renderer_draw_rect(boss.x + std::cos(angle) * dist - 1.5f,
+                                               boss.y + std::sin(angle) * dist - 1.5f,
+                                               3.0f, 3.0f, 0.08f, 0.06f, 0.1f, 0.85f);
+                        }
+                    }
+                } else if (phase == GamePhase::BossFight && showingPrinterBoss &&
+                           boss.state == BossState::CoreReloading) {
+                    // Reload progress bar under the core.
+                    float reloadProgress = boss.stateDuration > 0.0f
+                                               ? clamp01(boss.stateTimer / boss.stateDuration)
+                                               : 0.0f;
+                    renderer_draw_rect(printer.x - 32.0f, coreY + coreSize + 4.0f, 64.0f, 6.0f,
+                                       0.08f, 0.08f, 0.12f, 0.9f);
+                    renderer_draw_rect(printer.x - 30.0f, coreY + coreSize + 6.0f,
+                                       60.0f * reloadProgress, 2.0f, 1.0f, 0.6f, 0.2f, 1.0f);
+                }
+            } else if (phase == GamePhase::BossFight) {
+                boss_draw(boss);
+            }
+
+            if (phase == GamePhase::BossFight) {
+                boss_draw_shots(boss);
+            }
+
+            for (int i = 0; i < MAX_BULLETS; i++) {
+                if (!bullets.bullets[i].active) continue;
+                const Bullet& bullet = bullets.bullets[i];
+
+                switch (bullet.upgrade) {
+                    case BulletUpgrade::Spread:
+                        renderer_draw_circle(bullet.x, bullet.y, 4.0f, 0.55f, 0.8f, 1.0f);
+                        break;
+                    case BulletUpgrade::Piercing: {
+                        float speed = std::sqrt(bullet.velocityX * bullet.velocityX +
+                                                bullet.velocityY * bullet.velocityY);
+                        float dirX = speed > 0.001f ? bullet.velocityX / speed : 1.0f;
+                        float dirY = speed > 0.001f ? bullet.velocityY / speed : 0.0f;
+                        float perpX = -dirY;
+                        float perpY = dirX;
+                        renderer_draw_triangle(bullet.x + dirX * 9.0f, bullet.y + dirY * 9.0f,
+                                               bullet.x - dirX * 6.0f + perpX * 5.0f,
+                                               bullet.y - dirY * 6.0f + perpY * 5.0f,
+                                               bullet.x - dirX * 6.0f - perpX * 5.0f,
+                                               bullet.y - dirY * 6.0f - perpY * 5.0f,
+                                               0.3f, 1.0f, 0.9f);
+                        break;
+                    }
+                    case BulletUpgrade::Bouncing:
+                        renderer_draw_circle(bullet.x, bullet.y, 5.0f, 0.4f, 1.0f, 0.4f);
+                        renderer_draw_circle(bullet.x, bullet.y, 2.0f, 0.85f, 1.0f, 0.85f);
+                        break;
+                    case BulletUpgrade::Explosive:
+                        renderer_draw_rect(bullet.x - 6.0f, bullet.y - 6.0f, 12.0f, 12.0f, 1.0f, 0.55f, 0.15f);
+                        renderer_draw_rect(bullet.x - 3.0f, bullet.y - 3.0f, 6.0f, 6.0f, 1.0f, 0.9f, 0.4f);
+                        break;
+                    default:
+                        renderer_draw_rect(bullet.x - 4.0f, bullet.y - 4.0f, 8.0f, 8.0f, 1.0f, 0.9f, 0.3f);
+                        break;
+                }
+            }
+
+            for (const Explosion& explosion : explosions.explosions) {
+                float progress = clamp01(1.0f - explosion.timer / explosion.duration);
+                int frameIndex = (int)(progress * 5.0f);
+                if (frameIndex > 4) frameIndex = 4;
+                float blastScale = (explosion.maxRadius * 2.0f / 24.0f) * (0.5f + 0.55f * progress);
+                float blastSize = 24.0f * blastScale;
+                renderer_draw_circle(explosion.x, explosion.y, explosion.maxRadius * (0.3f + 0.5f * progress),
+                                     1.0f, 0.55f, 0.2f, 0.18f * (1.0f - progress));
+                sprite_draw(blasts.explosion[frameIndex], explosion.x - blastSize * 0.5f,
+                            explosion.y - blastSize * 0.5f, blastScale);
+            }
+
+            for (int i = 0; i < MAX_BULLETS; i++) {
+                if (!enemyBullets.bullets[i].active) continue;
+                const Bullet& bullet = enemyBullets.bullets[i];
+                renderer_draw_rect(bullet.x - ENEMY_BULLET_SIZE * 0.5f, bullet.y - ENEMY_BULLET_SIZE * 0.5f,
+                                    ENEMY_BULLET_SIZE, ENEMY_BULLET_SIZE, 0.9f, 0.2f, 0.9f);
+            }
+
+            for (int i = 0; i < MAX_GRENADES; i++) {
+                if (!grenades.grenades[i].active) continue;
+                const Grenade& grenade = grenades.grenades[i];
+                if (grenade.sticky) {
+                    renderer_draw_rect(grenade.x - GRENADE_SIZE * 0.5f, grenade.y - GRENADE_SIZE * 0.5f,
+                                        GRENADE_SIZE, GRENADE_SIZE, 0.8f, 0.6f, 0.1f);
+                } else {
+                    renderer_draw_rect(grenade.x - GRENADE_SIZE * 0.5f, grenade.y - GRENADE_SIZE * 0.5f,
+                                        GRENADE_SIZE, GRENADE_SIZE, 0.3f, 0.5f, 0.3f);
+                }
+            }
+
+            for (int i = 0; i < MAX_ENEMIES; i++) {
+                const Enemy& enemy = enemies.enemies[i];
+                if (!enemy.active) continue;
+
+                float enemySpriteSize = ENEMY_SPRITE_SIZE * ENEMY_SPRITE_SCALE;
+
+                if (enemy.type == EnemyType::Centipede) {
+                    if (enemy.isBeingPrinted || !enemy.segmentsReady) {
+                        // While being printed only the head hangs at the nozzle.
+                        float drawX = enemy.x + enemy.width * 0.5f - enemySpriteSize * 0.5f;
+                        float drawY = enemy.y + (enemy.height - enemySpriteSize) * 0.5f;
+                        sprite_draw_partial_vertical(centipedeHeadTexture, drawX, drawY,
+                                                     ENEMY_SPRITE_SCALE, enemy.printProgress);
+                        float scanY = drawY + enemySpriteSize * enemy.printProgress;
+                        renderer_draw_rect(drawX, scanY - 2.0f, enemySpriteSize, 3.0f, 0.5f, 1.0f, 1.0f, 0.9f);
+                        renderer_draw_rect(drawX, scanY - 1.0f, enemySpriteSize, 1.0f, 0.9f, 1.0f, 1.0f, 0.95f);
+                        continue;
+                    }
+
+                    int rear = -1;
+                    for (int seg = enemy.segmentCount - 1; seg >= 0; seg--) {
+                        if (enemy.segAlive[seg]) { rear = seg; break; }
+                    }
+                    if (rear < 0) continue;
+
+                    // Draw from the thruster tail forward so the head sits on top.
+                    for (int seg = rear; seg >= 0; seg--) {
+                        if (!enemy.segAlive[seg]) continue;
+                        float dirX = 0.0f;
+                        float dirY = 0.0f;
+                        if (seg == 0) {
+                            int ahead = -1;
+                            for (int k = 1; k < enemy.segmentCount; k++) {
+                                if (enemy.segAlive[k]) { ahead = k; break; }
+                            }
+                            dirX = enemy.velocityX >= 0.0f ? 1.0f : -1.0f;
+                            if (ahead >= 0) {
+                                dirX = enemy.segX[0] - enemy.segX[ahead];
+                                dirY = enemy.segY[0] - enemy.segY[ahead];
+                            }
+                        } else {
+                            int ahead = -1;
+                            for (int k = seg - 1; k >= 0; k--) {
+                                if (enemy.segAlive[k]) { ahead = k; break; }
+                            }
+                            if (ahead < 0) continue;
+                            dirX = enemy.segX[ahead] - enemy.segX[seg];
+                            dirY = enemy.segY[ahead] - enemy.segY[seg];
+                        }
+                        if (dirX == 0.0f && dirY == 0.0f) dirX = enemy.velocityX >= 0.0f ? 1.0f : -1.0f;
+
+                        bool flip = dirX < 0.0f;
+                        float angle = flip ? std::atan2(-dirY, -dirX) : std::atan2(dirY, dirX);
+                        const SpriteTexture* partTexture = &centipedeBodyTexture;
+                        if (seg == 0) partTexture = &centipedeHeadTexture;
+                        else if (seg == rear) partTexture = &centipedeTailTexture;
+                        sprite_draw_rotated(*partTexture, enemy.segX[seg], enemy.segY[seg],
+                                            ENEMY_SPRITE_SCALE, angle, flip);
+                    }
+
+                    if (enemy.hitFlashTimer > 0.0f) {
+                        float hitProgress = clamp01(1.0f - enemy.hitFlashTimer / 0.15f);
+                        int hitFrame = (int)(hitProgress * 3.0f);
+                        if (hitFrame > 2) hitFrame = 2;
+                        float hitScale = 1.7f + 0.9f * hitProgress;
+                        float hitSize = 16.0f * hitScale;
+                        sprite_draw(blasts.hit[hitFrame], enemy.hitFlashX - hitSize * 0.5f,
+                                    enemy.hitFlashY - hitSize * 0.5f, hitScale);
+                    }
+                    continue;
+                }
+
+                const SpriteTexture* enemyTexture = nullptr;
+                switch (enemy.type) {
+                    case EnemyType::Walker: enemyTexture = &walkerTexture; break;
+                    case EnemyType::Flyer:  enemyTexture = &flyerTexture;  break;
+                    case EnemyType::Turret: enemyTexture = &turretTexture; break;
+                    case EnemyType::Centipede: enemyTexture = &centipedeHeadTexture; break;
+                }
+
+                float drawX = enemy.x + enemy.width * 0.5f - enemySpriteSize * 0.5f;
+                float drawY = enemy.y;
+                if (enemy.type == EnemyType::Flyer) {
+                    drawY = enemy.y + (enemy.height - enemySpriteSize) * 0.5f;
+                } else {
+                    drawY = enemy.y + enemy.height - enemySpriteSize;
+                }
+
+                if (enemy.isBeingPrinted) {
+                    // Row-by-row cascade reveal while hanging at the printer head.
+                    sprite_draw_partial_vertical(*enemyTexture, drawX, drawY, ENEMY_SPRITE_SCALE, enemy.printProgress);
+                    float scanY = drawY + enemySpriteSize * enemy.printProgress;
+                    float scanW = enemySpriteSize;
+                    renderer_draw_rect(drawX, scanY - 2.0f, scanW, 3.0f, 0.5f, 1.0f, 1.0f, 0.9f);
+                    renderer_draw_rect(drawX, scanY - 1.0f, scanW, 1.0f, 0.9f, 1.0f, 1.0f, 0.95f);
+                    continue;
+                }
+
+                sprite_draw(*enemyTexture, drawX, drawY, ENEMY_SPRITE_SCALE, enemy.velocityX < 0.0f);
+
+                // Pixel-art impact spark instead of a flat white box on hit.
+                if (enemy.hitFlashTimer > 0.0f) {
+                    float hitProgress = clamp01(1.0f - enemy.hitFlashTimer / 0.15f);
+                    int hitFrame = (int)(hitProgress * 3.0f);
+                    if (hitFrame > 2) hitFrame = 2;
+                    float hitScale = 1.7f + 0.9f * hitProgress;
+                    float hitSize = 16.0f * hitScale;
+                    float hitX = enemy.x + enemy.width * 0.5f;
+                    float hitY = enemy.y + enemy.height * 0.5f;
+                    sprite_draw(blasts.hit[hitFrame], hitX - hitSize * 0.5f, hitY - hitSize * 0.5f, hitScale);
+                }
+            }
+
+            // Stomp impact burst: expanding ring + radiating sparks at the feet.
+            if (stompFlashTimer > 0.0f) {
+                float u = 1.0f - clamp01(stompFlashTimer / STOMP_FLASH_DURATION);
+                float radius = 7.0f + 24.0f * u;
+                float alpha = 1.0f - u;
+                renderer_draw_circle(stompFlashX, stompFlashY, radius, 1.0f, 0.95f, 0.6f, 0.30f * alpha);
+                for (int k = 0; k < 8; k++) {
+                    float ang = (float)k * 0.785398f + 0.3f;
+                    float r0 = radius * 0.5f;
+                    renderer_draw_line(stompFlashX + std::cos(ang) * r0,
+                                       stompFlashY + std::sin(ang) * r0,
+                                       stompFlashX + std::cos(ang) * radius,
+                                       stompFlashY + std::sin(ang) * radius,
+                                       3.0f, 1.0f, 0.92f, 0.55f, 0.95f * alpha);
+                }
+            }
+
+            PlayerAnim anim = pick_animation(player);
+            const SpriteTexture& frame = player_sprites_get_frame(sprites, anim, player.animTime);
+
+            float spriteDrawWidth = sprites.spriteWidth * SPRITE_SCALE;
+            float spriteDrawHeight = sprites.spriteHeight * SPRITE_SCALE;
+            float spriteX = player.x + player.width * 0.5f - spriteDrawWidth * 0.5f;
+            float spriteY = player.y + player.height - spriteDrawHeight;
+
+            // Airborne: tuck into a curled pose and do a front flip (clockwise
+            // when facing right, counter-clockwise when facing left).
+            bool tuckForm = (anim == PlayerAnim::Jump || anim == PlayerAnim::Fall) &&
+                            !player.isLedgeGrabbing && !player.isRolling;
+            float tuckCenterX = player.x + player.width * 0.5f;
+            float tuckCenterY = player.y + player.height * 0.5f;
+            float flipU = clamp01(playerAirTime / 0.58f);
+            flipU = 1.0f - (1.0f - flipU) * (1.0f - flipU); // ease-out spin
+            float flipAngle = (player.facingLeft ? -1.0f : 1.0f) * 6.2831853f * flipU;
+
+            if (tuckForm) {
+                sprite_draw_rotated(sprites.tuck, tuckCenterX, tuckCenterY, SPRITE_SCALE,
+                                    flipAngle, player.facingLeft);
+            } else {
+                sprite_draw(frame, spriteX, spriteY, SPRITE_SCALE, player.facingLeft);
+            }
+
+            // Plasma whip-sword: animated idle sway on the back hand, or a
+            // sweeping whip slash toward the aim direction while attacking.
+            float handX = tuckForm ? tuckCenterX
+                                   : spriteX + (player.facingLeft ? (24.0f - 3.5f) : 3.5f) * SPRITE_SCALE;
+            float handY = tuckForm ? tuckCenterY : spriteY + 13.0f * SPRITE_SCALE;
+            if (whipSwingTimer > 0.0f) {
+                float u = 1.0f - clamp01(whipSwingTimer / WHIP_SWING_DURATION);
+                float baseAngle = std::atan2(whipAimDirY, whipAimDirX);
+                float sweep = 1.0f - (1.0f - u) * (1.0f - u); // ease-out swing
+                float angle = baseAngle - 1.15f + 2.3f * sweep;
+                float dirX = std::cos(angle);
+                float dirY = std::sin(angle);
+
+                float ext = clamp01(u / 0.22f);
+                ext = 1.0f - (1.0f - ext) * (1.0f - ext);
+                float retract = u < 0.62f ? 1.0f : 1.0f - 0.60f * ((u - 0.62f) / 0.38f);
+                float wLength = (WHIP_RANGE + 34.0f) * ext * retract;
+                float alpha = u > 0.78f ? clamp01(1.0f - (u - 0.78f) / 0.22f) : 1.0f;
+
+                // Wide crescent slash trail behind the moving lash.
+                float arcR = (WHIP_RANGE + 12.0f) * ext;
+                float arcStart = baseAngle - 1.15f;
+                float arcSpan = (angle - arcStart) * 0.9f;
+                if (arcSpan > 0.05f && alpha > 0.05f) {
+                    for (int pass = 0; pass < 2; pass++) {
+                        const int ARC_SEGS = 10;
+                        float prevArcX = 0.0f;
+                        float prevArcY = 0.0f;
+                        for (int i = 0; i <= ARC_SEGS; i++) {
+                            float tt = (float)i / (float)ARC_SEGS;
+                            float aa = arcStart + arcSpan * tt;
+                            float radius = arcR * (0.72f + 0.28f * tt);
+                            float ax = handX + std::cos(aa) * radius;
+                            float ay = handY + std::sin(aa) * radius;
+                            if (i > 0) {
+                                if (pass == 0) {
+                                    renderer_draw_line(prevArcX, prevArcY, ax, ay, 7.0f,
+                                                       0.92f, 0.25f, 0.85f, 0.16f * alpha);
+                                } else {
+                                    renderer_draw_line(prevArcX, prevArcY, ax, ay, 2.0f,
+                                                       1.0f, 0.75f, 0.98f, 0.5f * alpha);
+                                }
+                            }
+                            prevArcX = ax;
+                            prevArcY = ay;
+                        }
+                    }
+                }
+
+                draw_whip_strand(handX, handY, dirX, dirY, wLength,
+                                 9.0f * (1.0f - 0.35f * u), u * 18.0f, 1.15f, alpha);
+
+                // Sparks flying off the tip of the lash.
+                float tipX = handX + dirX * wLength;
+                float tipY = handY + dirY * wLength;
+                for (int sp = 0; sp < 8; sp++) {
+                    float seed = (float)sp * 1.7f;
+                    float ang = baseAngle + std::sin(seed * 3.1f + u * 20.0f) * 0.9f;
+                    float rad = 6.0f + (float)(sp % 4) * 5.0f + ext * 10.0f;
+                    float sx = tipX + std::cos(ang) * rad;
+                    float sy = tipY + std::sin(ang) * rad;
+                    float size = 2.0f + (float)(sp % 3);
+                    renderer_draw_rect(sx - size * 0.5f, sy - size * 0.5f, size, size,
+                                       1.0f, 0.7f, 1.0f, 0.85f * alpha);
+                }
+            } else if (!tuckForm) {
+                // The tuck art already includes a coiled whip-sword.
+                draw_idle_whip(handX, handY, player.facingLeft, elapsedTime);
+            }
+
+            // Muzzle / throw flash on the arm cannon when a gun fires.
+            if (fireFlashTimer > 0.0f && activeWeapon != WeaponType::Whip) {
+                float t = clamp01(fireFlashTimer / FIRE_FLASH_DURATION);
+                float muzzleX;
+                float muzzleY;
+                if (tuckForm) {
+                    float localX = (player.facingLeft ? -20.0f : 20.0f);
+                    float localY = 2.0f;
+                    float ca = std::cos(flipAngle);
+                    float sa = std::sin(flipAngle);
+                    muzzleX = tuckCenterX + localX * ca - localY * sa;
+                    muzzleY = tuckCenterY + localX * sa + localY * ca;
+                } else {
+                    muzzleX = spriteX + (player.facingLeft ? (24.0f - 22.5f) : 22.5f) * SPRITE_SCALE;
+                    muzzleY = spriteY + 12.5f * SPRITE_SCALE;
+                }
+                float fr = 1.0f;
+                float fg = activeWeapon == WeaponType::Bullet ? 0.9f : 0.55f;
+                float fb = activeWeapon == WeaponType::Bullet ? 0.45f : 0.2f;
+                renderer_draw_circle(muzzleX, muzzleY, 13.0f * t, fr, fg, fb, 0.45f * t);
+                renderer_draw_circle(muzzleX, muzzleY, 7.0f * t, 1.0f, 1.0f, 0.85f, 0.95f * t);
+                float spike = 12.0f * t;
+                renderer_draw_line(muzzleX - spike, muzzleY, muzzleX + spike, muzzleY, 3.0f, fr, fg, fb, 0.8f * t);
+                renderer_draw_line(muzzleX, muzzleY - spike, muzzleX, muzzleY + spike, 3.0f, fr, fg, fb, 0.8f * t);
+                // Recoil streak along the shot direction.
+                renderer_draw_line(muzzleX, muzzleY,
+                                   muzzleX + fireFlashDirX * 10.0f,
+                                   muzzleY + fireFlashDirY * 10.0f, 4.0f, fr, fg, fb, 0.7f * t);
+            }
+
+            // HUD.
+            float climbProgress = clamp01((levelStartY - bestPlayerY) / LEVEL_CLIMB_HEIGHT);
+            if (phase != GamePhase::Playing) {
+                climbProgress = 1.0f;
+            }
+            draw_hud(playerHealth, level, climbProgress, activeWeapon, activeUpgrade,
+                     boss, phase, width, height);
+
+            if (phase == GamePhase::UpgradeChoice) {
+                draw_upgrade_choices(activeUpgrade, upgradeIcons, width, height);
+            } else if (phase == GamePhase::Victory) {
+                renderer_draw_rect_screen(0.0f, 0.0f, (float)width, (float)height,
+                                          0.02f, 0.02f, 0.05f, 0.7f);
+                draw_centered_text("ALL BOSSES DEFEATED", (float)width * 0.5f, 400.0f, 3.0f,
+                                   1.0f, 0.9f, 0.4f);
+                draw_centered_text("PRESS R TO RESTART", (float)width * 0.5f, 470.0f, 2.0f,
+                                   0.85f, 0.9f, 1.0f);
+            }
+
+            if (paused) {
+                renderer_draw_rect_screen(0.0f, 0.0f, (float)width, (float)height,
+                                          0.02f, 0.02f, 0.05f, 0.6f);
+                draw_centered_text("PAUSED", (float)width * 0.5f, 430.0f, 4.0f,
+                                   1.0f, 1.0f, 1.0f);
+                draw_centered_text("P: RESUME   R: RESTART", (float)width * 0.5f, 500.0f, 2.0f,
+                                   0.85f, 0.9f, 1.0f);
+            }
+
+            if (gameFadeIn > 0.0f) {
+                float a = gameFadeIn * gameFadeIn;
+                renderer_draw_rect_screen(0.0f, 0.0f, (float)width, (float)height,
+                                          0.92f, 0.98f, 1.0f, a);
+            }
+
+            platform_swap_buffers(window);
+        }
+
+        if (!shouldRestart) break;
+    }
+
+    platform_destroy_window(window);
+    return 0;
+}
