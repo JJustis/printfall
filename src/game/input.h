@@ -8,6 +8,7 @@ struct InputState {
     bool firePressed;   // true only on the frame left mouse button was first clicked
     bool weaponCyclePressed; // true only on the frame E was first pressed
     bool upgradeCyclePressed; // true only on the frame Q was first pressed
+    bool abilityPressed; // true only on the frame G was first pressed (use stored ability)
     bool rollPressed;    // true only on the frame Shift was first pressed
     bool pausePressed;   // true only on the frame P or Escape was first pressed
     bool restartPressed; // true only on the frame R was first pressed

@@ -22,14 +22,53 @@ static const float HIT_FLASH_DURATION = 0.15f;
 static const float TURRET_FIRE_INTERVAL = 1.8f;
 static const float TURRET_BULLET_SPEED = 400.0f;
 
+static const float HUMANOID_WIDTH = 22.0f;
+static const float HUMANOID_HEIGHT = 40.0f;
+static const float HUMANOID_FOE_SPEED = 62.0f;
+static const float HUMANOID_FRIEND_SPEED = 38.0f;
+static const float HUMANOID_FIRE_INTERVAL = 1.7f;
+static const float HUMANOID_BULLET_SPEED = 340.0f;
+static const float HUMANOID_SIGHT_RANGE = 560.0f;
+
 static const float ENEMY_GRAVITY = 1400.0f;
 static const float ENEMY_MAX_FALL_SPEED = 1000.0f;
+
+static const int MAX_DROP_EVENTS = 16;
+struct DropEvent {
+    float x, y;
+    bool big;
+};
+static DropEvent g_dropEvents[MAX_DROP_EVENTS];
+static int g_dropEventCount = 0;
+
+void enemy_system_clear_drop_events() {
+    g_dropEventCount = 0;
+}
+
+static void push_drop_event(float x, float y, bool big) {
+    if (g_dropEventCount >= MAX_DROP_EVENTS) return;
+    g_dropEvents[g_dropEventCount].x = x;
+    g_dropEvents[g_dropEventCount].y = y;
+    g_dropEvents[g_dropEventCount].big = big;
+    g_dropEventCount++;
+}
+
+bool enemy_system_pop_drop_event(float* outX, float* outY, bool* outBig) {
+    if (g_dropEventCount <= 0) return false;
+    g_dropEventCount--;
+    const DropEvent& e = g_dropEvents[g_dropEventCount];
+    if (outX) *outX = e.x;
+    if (outY) *outY = e.y;
+    if (outBig) *outBig = e.big;
+    return true;
+}
 
 EnemySystem enemy_system_create() {
     EnemySystem system = {};
     for (int i = 0; i < MAX_ENEMIES; i++) {
         system.enemies[i].active = false;
     }
+    enemy_system_clear_drop_events();
     return system;
 }
 
@@ -140,6 +179,34 @@ void enemy_system_spawn_centipede(EnemySystem& system, float x, float y, float p
     enemy->isBeingPrinted = true;
 }
 
+void enemy_system_spawn_humanoid(EnemySystem& system, float x, float y, bool friendly,
+                                  float patrolMinX, float patrolMaxX, int health,
+                                  bool cyborg) {
+    Enemy* enemy = find_free_slot(system);
+    if (!enemy) return;
+
+    *enemy = {};
+    enemy->type = EnemyType::Humanoid;
+    enemy->x = x;
+    enemy->y = y;
+    enemy->width = HUMANOID_WIDTH;
+    enemy->height = HUMANOID_HEIGHT;
+    enemy->health = health;
+    enemy->active = true;
+    enemy->friendly = friendly;
+    enemy->cyborg = cyborg;
+    enemy->patrolMinX = patrolMinX;
+    enemy->patrolMaxX = patrolMaxX;
+    enemy->velocityX = friendly ? 0.0f : HUMANOID_FOE_SPEED;
+    enemy->facingX = 1.0f;
+    enemy->patrolDir = 1;
+    enemy->idleTimer = 1.0f + std::fmod(std::fabs(x) * 0.37f, 1.5f); // settlers wave first
+    enemy->fireTimer = HUMANOID_FIRE_INTERVAL;
+    enemy->hitFlashX = x + enemy->width * 0.5f;
+    enemy->hitFlashY = y + enemy->height * 0.5f;
+    enemy->isBeingPrinted = false;
+}
+
 static bool aabb_overlap(float ax, float ay, float aw, float ah,
                           float bx, float by, float bw, float bh) {
     return ax < bx + bw && ax + aw > bx &&
@@ -224,6 +291,78 @@ static void update_turret(Enemy& enemy, BulletSystem& enemyBullets, const Platfo
     }
 }
 
+
+static void update_humanoid(Enemy& enemy, BulletSystem& enemyBullets, const Platform* platforms,
+                             int platformCount, float deltaTime, float playerX, float playerY) {
+    apply_gravity_and_platform_collision(enemy, platforms, platformCount, deltaTime);
+    enemy.bobTime += deltaTime;
+
+    float minX = enemy.patrolMinX;
+    float maxX = enemy.patrolMaxX - enemy.width;
+    if (maxX < minX) {
+        float mid = (enemy.patrolMinX + enemy.patrolMaxX) * 0.5f - enemy.width * 0.5f;
+        minX = maxX = mid;
+    }
+
+    if (enemy.friendly) {
+        // Friendly settlers alternate between a short stroll and standing still
+        // to wave at the player. velocityX is 0 while waving.
+        enemy.idleTimer -= deltaTime;
+        if (enemy.velocityX == 0.0f) {
+            if (enemy.idleTimer <= 0.0f && enemy.onGround) {
+                enemy.patrolDir = -enemy.patrolDir;
+                enemy.velocityX = (float)enemy.patrolDir * HUMANOID_FRIEND_SPEED;
+                enemy.facingX = (float)enemy.patrolDir;
+                enemy.idleTimer = 0.85f + 0.15f * std::sin(enemy.bobTime * 1.7f + enemy.x * 0.05f);
+            }
+        } else {
+            enemy.x += enemy.velocityX * deltaTime;
+            if (enemy.x < minX) {
+                enemy.x = minX;
+                enemy.velocityX = 0.0f;
+                enemy.idleTimer = 0.45f;
+            } else if (enemy.x > maxX) {
+                enemy.x = maxX;
+                enemy.velocityX = 0.0f;
+                enemy.idleTimer = 0.45f;
+            } else if (enemy.idleTimer <= 0.0f) {
+                enemy.velocityX = 0.0f;
+                enemy.idleTimer = 2.0f + 1.0f * (0.5f + 0.5f * std::sin(enemy.bobTime * 2.3f + enemy.x * 0.05f));
+            }
+        }
+        return;
+    }
+
+    float speed = HUMANOID_FOE_SPEED;
+    if (enemy.velocityX == 0.0f) enemy.velocityX = speed;
+
+    if (enemy.onGround) {
+        enemy.x += enemy.velocityX * deltaTime;
+        if (enemy.x < minX) {
+            enemy.x = minX;
+            enemy.velocityX = speed;
+        } else if (enemy.x > maxX) {
+            enemy.x = maxX;
+            enemy.velocityX = -speed;
+        }
+        enemy.facingX = enemy.velocityX >= 0.0f ? 1.0f : -1.0f;
+    }
+
+    enemy.fireTimer -= deltaTime;
+    if (enemy.fireTimer <= 0.0f && enemy.onGround) {
+        enemy.fireTimer = HUMANOID_FIRE_INTERVAL;
+        float originX = enemy.x + enemy.width * 0.5f;
+        float originY = enemy.y + 13.0f;
+        float dx = playerX - originX;
+        float dy = playerY - originY;
+        float dist = std::sqrt(dx * dx + dy * dy);
+        if (dist > 0.001f && dist < HUMANOID_SIGHT_RANGE) {
+            bullet_system_spawn(enemyBullets, originX, originY,
+                                dx / dist * HUMANOID_BULLET_SPEED,
+                                dy / dist * HUMANOID_BULLET_SPEED);
+        }
+    }
+}
 
 static int prev_alive_segment(const Enemy& enemy, int index) {
     for (int i = index - 1; i >= 0; i--) {
@@ -340,6 +479,10 @@ void enemy_system_update(EnemySystem& system, BulletSystem& enemyBullets,
             case EnemyType::Centipede:
                 update_centipede(enemy, enemyBullets, deltaTime, playerX, playerY);
                 break;
+            case EnemyType::Humanoid:
+                update_humanoid(enemy, enemyBullets, platforms, platformCount, deltaTime,
+                                playerX, playerY);
+                break;
         }
 
         if (enemy.hitFlashTimer > 0.0f) {
@@ -352,7 +495,7 @@ static const float EXPLOSIVE_BULLET_RADIUS = 75.0f;
 static const float EXPLOSIVE_SPLASH_FRACTION = 0.6f;
 
 void enemy_system_damage(Enemy& enemy, int damage, ExplosionSystem* explosions) {
-    if (!enemy.active) return;
+    if (!enemy.active || enemy.friendly) return;
     if (enemy.type == EnemyType::Centipede) {
         enemy_system_damage_segment(enemy, 0, damage, explosions);
         return;
@@ -363,6 +506,9 @@ void enemy_system_damage(Enemy& enemy, int damage, ExplosionSystem* explosions) 
     enemy.hitFlashY = enemy.y + enemy.height * 0.5f;
     if (enemy.health <= 0 && enemy.active) {
         enemy.active = false;
+        if (enemy.type != EnemyType::Humanoid) {
+            push_drop_event(enemy.hitFlashX, enemy.hitFlashY, false);
+        }
         if (explosions) {
             float radius = enemy.width > 30.0f ? enemy.width : 30.0f;
             explosion_system_spawn(*explosions, enemy.hitFlashX, enemy.hitFlashY, radius + 8.0f);
@@ -381,6 +527,7 @@ void enemy_system_damage_segment(Enemy& enemy, int index, int damage, ExplosionS
     if (enemy.segHealth[index] > 0) return;
 
     enemy.segAlive[index] = false;
+    push_drop_event(enemy.segX[index], enemy.segY[index], index == 0);
     if (explosions) {
         explosion_system_spawn(*explosions, enemy.segX[index], enemy.segY[index], 38.0f);
     }
@@ -407,7 +554,7 @@ void enemy_system_damage_segment(Enemy& enemy, int index, int damage, ExplosionS
 
 void enemy_system_area_damage(Enemy& enemy, float x, float y, float radius, int damage,
                                ExplosionSystem* explosions) {
-    if (!enemy.active || enemy.isBeingPrinted) return;
+    if (!enemy.active || enemy.isBeingPrinted || enemy.friendly) return;
     float radiusSquared = radius * radius;
 
     if (enemy.type == EnemyType::Centipede) {
@@ -434,7 +581,7 @@ void enemy_system_area_damage(Enemy& enemy, float x, float y, float radius, int 
 
 bool enemy_system_melee_hit(Enemy& enemy, float x, float y, float width, float height,
                             int damage, ExplosionSystem* explosions) {
-    if (!enemy.active || enemy.isBeingPrinted) return false;
+    if (!enemy.active || enemy.isBeingPrinted || enemy.friendly) return false;
 
     if (enemy.type == EnemyType::Centipede) {
         if (!enemy.segmentsReady) return false;
@@ -460,7 +607,7 @@ bool enemy_system_melee_hit(Enemy& enemy, float x, float y, float width, float h
 }
 
 bool enemy_system_overlaps_box(const Enemy& enemy, float x, float y, float width, float height) {
-    if (!enemy.active) return false;
+    if (!enemy.active || enemy.friendly) return false;
     if (enemy.type == EnemyType::Centipede && enemy.segmentsReady) {
         float half = CENTIPEDE_SEGMENT_SIZE * 0.5f;
         for (int i = 0; i < enemy.segmentCount; i++) {
@@ -495,7 +642,7 @@ bool enemy_system_stomp(EnemySystem& system, float px, float py, float pw, float
 
     for (int e = 0; e < MAX_ENEMIES; e++) {
         Enemy& enemy = system.enemies[e];
-        if (!enemy.active || enemy.isBeingPrinted) continue;
+        if (!enemy.active || enemy.isBeingPrinted || enemy.friendly) continue;
 
         if (enemy.type == EnemyType::Centipede) {
             if (!enemy.segmentsReady) continue;
@@ -540,7 +687,7 @@ void enemy_system_handle_bullet_hits(EnemySystem& system, BulletSystem& bullets,
 
         for (int e = 0; e < MAX_ENEMIES && bullet.active; e++) {
             Enemy& enemy = system.enemies[e];
-            if (!enemy.active || enemy.isBeingPrinted) continue;
+            if (!enemy.active || enemy.isBeingPrinted || enemy.friendly) continue;
             if (bullet.hitMask & (1u << e)) continue;
 
             int hitSegment = -1;

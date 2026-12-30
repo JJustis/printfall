@@ -28,7 +28,11 @@ static const Pixel COL_INK_DEEP = { 24, 60, 80, 255 };
 static const Pixel COL_EYE      = { 255, 70, 60, 255 };
 static const Pixel COL_EYE_HOT  = { 255, 190, 170, 255 };
 static const Pixel COL_GREEN    = { 60, 160, 90, 255 };
+static const Pixel COL_VISOR_G  = { 140, 245, 160, 255 };
 static const Pixel COL_BLACK    = { 10, 10, 18, 255 };
+static const Pixel COL_SKIN     = { 238, 190, 150, 255 };
+static const Pixel COL_SKIN_D   = { 186, 130, 98, 255 };
+static const Pixel COL_SKIN_L   = { 255, 220, 190, 255 };
 
 // clang-format off
 static const char* WALKER_ROWS[ENEMY_SPRITE_SIZE] = {
@@ -112,6 +116,275 @@ static const char* TURRET_ROWS[ENEMY_SPRITE_SIZE] = {
     "........................",
 };
 // clang-format on
+
+// Void Trooper (hostile) and Void Settler (friendly): humans in space combat
+// suits with jetpacks, in the same power-armor style as the protagonist.
+// Frames 0-3 are the run cycle, frame 4 is the idle/wave pose.
+static const char* HUMANOID_TROOPER_FRAMES[5][ENEMY_SPRITE_SIZE] = {
+    {
+    "........................",
+    "........................",
+    "........ooooooo.........",
+    "........lwwhkll.........",
+    "........lllkkem.........",
+    "........llkeewo.........",
+    "...oHo..llkeeko.........",
+    "..oHoLo.ooooooo.........",
+    "..oHoLohoooooooo........",
+    "..oHoLolowwhlllo....e...",
+    "..owoPololweemmo...lo...",
+    "..oDoPololewoohwwhhhhooo",
+    "..oPoDooddllhllllmOwlhlo",
+    "..olomoooddewolhlllllkhk",
+    "...YOOllolmomdddddddddoo",
+    "...odomoolhhhloooooooooo",
+    "....owhhomoowowhho......",
+    "....ohwlo....ohwlo......",
+    "....omlmo....omlmo......",
+    ".omlooooo....oooomlo....",
+    "ohhlmmo........olhlmho..",
+    "ollmmdo........omlmmlo..",
+    "oodmdoo........oodmdoo..",
+    "........................",
+    },
+    {
+    "........................",
+    "........................",
+    "........ooooooo.........",
+    "........lwwhkll.........",
+    "........lllkkem.........",
+    "........llkeewo.........",
+    "...oHo..llkeeko.........",
+    "..oHoLo.ooooooo.........",
+    "..oHoLohoooooooo........",
+    "..oHoLolowwhlllo....e...",
+    "..owoPololweemmo...lo...",
+    "..oDoPololewoohwwhhhhooo",
+    "..oPoDooddllhllllmOwlhlo",
+    "..olomoooddewolhlllllkhk",
+    "...YOOllolmomdddddddddoo",
+    "...odomoolhhhloooooooooo",
+    ".......owmoowmo.........",
+    "......owhhoowhho........",
+    "......ohwloohwlo........",
+    "......omlmoomlmo........",
+    "....ohhlmmooolhlmho.....",
+    "....ollmmdo.omlmmlo.....",
+    "....oodmdoo.oodmdoo.....",
+    "........................",
+    },
+    {
+    "........................",
+    "........................",
+    "........ooooooo.........",
+    "........lwwhkll.........",
+    "........lllkkem.........",
+    "........llkeewo.........",
+    "...oHo..llkeeko.........",
+    "..oHoLo.ooooooo.........",
+    "..oHoLohoooooooo........",
+    "..oHoLolowwhlllo....e...",
+    "..owoPololweemmo...lo...",
+    "..oDoPololewoohwwhhhhooo",
+    "..oPoDooddllhllllmOwlhlo",
+    "..olomoooddewolhlllllkhk",
+    "...YOOllolmomowhhoddddoo",
+    "...odomoolhhhohwlooooooo",
+    "...owhhowmoowomlmo......",
+    "...ohwlo.....oooolhlmho.",
+    "...omlmo........omlmmlo.",
+    "..omlooo........oodmdoo.",
+    ".ohhlmmo................",
+    ".ollmmdo................",
+    ".oodmdoo................",
+    "........................",
+    },
+    {
+    "........................",
+    "........................",
+    "........ooooooo.........",
+    "........lwwhkll.........",
+    "........lllkkem.........",
+    "........llkeewo.........",
+    "...oHo..llkeeko.........",
+    "..oHoLo.ooooooo.........",
+    "..oHoLohoooooooo........",
+    "..oHoLolowwhlllo....e...",
+    "..owoPololweemmo...lo...",
+    "..oDoPololewoohwwhhhhooo",
+    "..oPoDooddllhllllmOwlhlo",
+    "..olomoooddewolhlllllkhk",
+    "...YOOllolmomdddddddddoo",
+    "...odomoolhhhloooooooooo",
+    ".......owmoowmo.........",
+    ".......owhhowhho........",
+    ".......ohwlohwlo........",
+    ".......omlmomlmo........",
+    "......ohhlmooolhlmho....",
+    "......ollmmdoomlmmlo....",
+    "......oodmdoooodmdoo....",
+    "........................",
+    },
+    {
+    "........................",
+    "........................",
+    "........ooooooo.........",
+    "........lwwhkll.........",
+    "........lllkkem.........",
+    "........llkeewo.........",
+    "...oHo..llkeeko.........",
+    "..oHoLo.ooooooo.........",
+    "..oHoLohoooooooo........",
+    "..oHoLolowwhlllo....e...",
+    "..owoPololweemmo...lo...",
+    "..oDoPololewoohwwhhhhooo",
+    "..oPoDooddllhllllmOwlhlo",
+    "..olomoooddewolhlllllkhk",
+    "...YOOllolmomdddddddddoo",
+    "...odomoolhhhloooooooooo",
+    ".....owhhoooowhho.......",
+    ".....ohwlo..ohwlo.......",
+    ".....omlmo..omlmo.......",
+    "...omloooo..oooomlo.....",
+    "..ohhlmmo.....olhlmho...",
+    "..ollmmdo.....omlmmlo...",
+    "..oodmdoo.....oodmdoo...",
+    "........................",
+    },
+};
+
+static const char* HUMANOID_SETTLER_FRAMES[5][ENEMY_SPRITE_SIZE] = {
+    {
+    "........................",
+    "........................",
+    "........ooooooo.........",
+    "........RYYOkRR.........",
+    "........RRRkkGr.........",
+    "........RRkGGYo.........",
+    "...oHo..RRgGGgo.........",
+    "..oHoLo.ooooooo.........",
+    "..oHoLoOoooooooo........",
+    "..oHoLoRoYYORRRo........",
+    "..owoPoRoRYYYrro........",
+    "..oDoPoRoRYwoolOYo......",
+    "..oPoDooddRRORm.oOoOo...",
+    "..olomoooddYYom..oYoOoo.",
+    "...YOORRoRrordd....orol.",
+    "...odorooROOORo.........",
+    "....oYOOorooYoYOOo......",
+    "....oOwRo....oOwRo......",
+    "....orRro....orRro......",
+    ".orRooooo....oooorRo....",
+    "oOORrro........oRORrOo..",
+    "oRRrrdo........orRrrRo..",
+    "oodmdoo........oodmdoo..",
+    "........................",
+    },
+    {
+    "........................",
+    "........................",
+    "........ooooooo.........",
+    "........RYYOkRR.........",
+    "........RRRkkGr.........",
+    "........RRkGGYo.........",
+    "...oHo..RRgGGgo.........",
+    "..oHoLo.ooooooo.........",
+    "..oHoLoOoooooooo........",
+    "..oHoLoRoYYORRRo........",
+    "..owoPoRoRYYYrro........",
+    "..oDoPoRoRYwoolOYo......",
+    "..oPoDooddRRORm.oOoOo...",
+    "..olomoooddYYom..oYoOoo.",
+    "...YOORRoRrordd....orol.",
+    "...odorooROOORo.........",
+    ".......oYrooYro.........",
+    "......oYOOooYOOo........",
+    "......oOwRooOwRo........",
+    "......orRroorRro........",
+    "....oOORrroooRORrOo.....",
+    "....oRRrrdo.orRrrRo.....",
+    "....oodmdoo.oodmdoo.....",
+    "........................",
+    },
+    {
+    "........................",
+    "........................",
+    "........ooooooo.........",
+    "........RYYOkRR.........",
+    "........RRRkkGr.........",
+    "........RRkGGYo.........",
+    "...oHo..RRgGGgo.........",
+    "..oHoLo.ooooooo.........",
+    "..oHoLoOoooooooo........",
+    "..oHoLoRoYYORRRo........",
+    "..owoPoRoRYYYrro........",
+    "..oDoPoRoRYwoolOYo......",
+    "..oPoDooddRRORm.oOoOo...",
+    "..olomoooddYYom..oYoOoo.",
+    "...YOORRoRroroY....orol.",
+    "...odorooROOOoO.........",
+    "...oYOOoYrooYorRro......",
+    "...oOwRo.....ooooRORrOo.",
+    "...orRro........orRrrRo.",
+    "..orRooo........oodmdoo.",
+    ".oOORrro................",
+    ".oRRrrdo................",
+    ".oodmdoo................",
+    "........................",
+    },
+    {
+    "........................",
+    "........................",
+    "........ooooooo.........",
+    "........RYYOkRR.........",
+    "........RRRkkGr.........",
+    "........RRkGGYo.........",
+    "...oHo..RRgGGgo.........",
+    "..oHoLo.ooooooo.........",
+    "..oHoLoOoooooooo........",
+    "..oHoLoRoYYORRRo........",
+    "..owoPoRoRYYYrro........",
+    "..oDoPoRoRYwoolOYo......",
+    "..oPoDooddRRORm.oOoOo...",
+    "..olomoooddYYom..oYoOoo.",
+    "...YOORRoRrordd....orol.",
+    "...odorooROOORo.........",
+    ".......oYrooYro.........",
+    ".......oYOOoYOOo........",
+    ".......oOwRoOwRo........",
+    ".......orRrorRro........",
+    "......oOORroooRORrOo....",
+    "......oRRrrdoorRrrRo....",
+    "......oodmdoooodmdoo....",
+    "........................",
+    },
+    {
+    "...................ooo..",
+    "...................wYYo.",
+    "........ooooooo....OYYo.",
+    "........RYYOkRR....Orro.",
+    "........RRRkkGr....YO...",
+    "........RRkGGYo...oo....",
+    "...oHo..RRgGGgo...Or....",
+    "..oHoLo.ooooooo..oOr....",
+    "..oHoLoOooooooo.oOOY....",
+    "..oHoLoRoYYORRR.rOo.....",
+    "..owoPoRoRYYYrr.........",
+    "..oDoPoRoRYwool.........",
+    "..oPoDooddRRORm.........",
+    "..olomoooddYYom.........",
+    "...YOORRoRrordd.........",
+    "...odorooROOORo.........",
+    ".....oYOOooooYOOo.......",
+    ".....oOwRo..oOwRo.......",
+    ".....orRro..orRro.......",
+    "...orRoooo..oooorRo.....",
+    "..oOORrro.....oRORrOo...",
+    "..oRRrrdo.....orRrrRo...",
+    "..oodmdoo.....oodmdoo...",
+    "........................",
+    },
+};
 
 static const char* const CENTIPEDE_HEAD_ROWS[ENEMY_SPRITE_SIZE] = {
     "...oY..o................",
@@ -217,6 +490,10 @@ static Pixel char_to_color(char c) {
         case 'E': return COL_EYE_HOT;
         case 'g': return COL_GREEN;
         case 'k': return COL_BLACK;
+        case 's': return COL_SKIN;
+        case 'S': return COL_SKIN_D;
+        case 't': return COL_SKIN_L;
+        case 'G': return COL_VISOR_G;
         default:  return COL_NONE;
     }
 }
@@ -227,6 +504,7 @@ static const char* const* rows_for_type(EnemyType type) {
         case EnemyType::Flyer:  return FLYER_ROWS;
         case EnemyType::Turret: return TURRET_ROWS;
         case EnemyType::Centipede: return CENTIPEDE_HEAD_ROWS;
+        case EnemyType::Humanoid: return HUMANOID_TROOPER_FRAMES[0];
     }
     return WALKER_ROWS;
 }
@@ -272,4 +550,63 @@ SpriteTexture enemy_sprite_create_centipede_part(int part) {
     frame.width = ENEMY_SPRITE_SIZE;
     frame.height = ENEMY_SPRITE_SIZE;
     return sprite_upload(frame);
+}
+
+HumanoidSprites enemy_sprites_create_humanoid(bool friendly) {
+    const char* const (*rows)[ENEMY_SPRITE_SIZE] =
+        friendly ? HUMANOID_SETTLER_FRAMES : HUMANOID_TROOPER_FRAMES;
+
+    HumanoidSprites sprites = {};
+    for (int f = 0; f < 5; f++) {
+        static std::vector<Pixel> pixels(ENEMY_SPRITE_SIZE * ENEMY_SPRITE_SIZE);
+        for (int row = 0; row < ENEMY_SPRITE_SIZE; row++) {
+            const char* line = rows[f][row];
+            int lineLen = (int)strlen(line);
+            for (int col = 0; col < ENEMY_SPRITE_SIZE; col++) {
+                char c = (col < lineLen) ? line[col] : '.';
+                pixels[row * ENEMY_SPRITE_SIZE + col] = char_to_color(c);
+            }
+        }
+        SpriteFrame frame;
+        frame.pixels = pixels.data();
+        frame.width = ENEMY_SPRITE_SIZE;
+        frame.height = ENEMY_SPRITE_SIZE;
+        sprites.frames[f] = sprite_upload(frame);
+    }
+    return sprites;
+}
+
+HumanoidSprites enemy_sprites_create_cyborg() {
+    HumanoidSprites sprites = {};
+    static std::vector<Pixel> pixels[5];
+    for (int f = 0; f < 5; f++) {
+        pixels[f].assign(ENEMY_SPRITE_SIZE * ENEMY_SPRITE_SIZE, COL_NONE);
+        for (int row = 0; row < ENEMY_SPRITE_SIZE; row++) {
+            const char* line = HUMANOID_TROOPER_FRAMES[f][row];
+            int lineLen = (int)strlen(line);
+            for (int col = 0; col < ENEMY_SPRITE_SIZE; col++) {
+                char c = (col < lineLen) ? line[col] : '.';
+                char out = c;
+                switch (c) {
+                    case 'l': out = 'm'; break;
+                    case 'm': out = 'd'; break;
+                    case 'h': out = 'l'; break;
+                    case 'w': out = 'h'; break;
+                    case 'e': out = 'G'; break;
+                    case 'O': out = 'G'; break;
+                    case 'Y': out = 'g'; break;
+                    case 'P': out = 'g'; break;
+                    case 'R': out = 'G'; break;
+                    default:  break;
+                }
+                pixels[f][row * ENEMY_SPRITE_SIZE + col] = char_to_color(out);
+            }
+        }
+        SpriteFrame frame;
+        frame.pixels = pixels[f].data();
+        frame.width = ENEMY_SPRITE_SIZE;
+        frame.height = ENEMY_SPRITE_SIZE;
+        sprites.frames[f] = sprite_upload(frame);
+    }
+    return sprites;
 }

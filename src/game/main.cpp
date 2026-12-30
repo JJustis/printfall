@@ -18,6 +18,10 @@
 #include "intro.h"
 #include "boss.h"
 #include "starfield.h"
+#include "ending.h"
+#include "pickup.h"
+#include "dropship.h"
+#include "dropship_sprites.h"
 
 #include <cmath>
 #include <cstdio>
@@ -41,6 +45,27 @@ static const int STOMP_DAMAGE = 20;
 static const float STOMP_BOUNCE_VELOCITY = -500.0f;
 static const float STOMP_BOUNCE_VELOCITY_HELD = -650.0f;
 static const float STOMP_FLASH_DURATION = 0.22f;
+
+// One-time-use drops from defeated machine foes.
+static const int TEMP_UPGRADE_SHOTS = 8;      // shots granted by a temp-upgrade drop
+static const int MAX_BOMB_CHARGES = 3;
+static const int BOMB_DAMAGE = 45;
+static const int BOMB_BOSS_DAMAGE = 55;
+static const float BOMB_RADIUS = 175.0f;
+static const float BOMB_FLASH_DURATION = 0.36f;
+static const float SHIELD_FLASH_DURATION = 0.30f;
+static const float PICKUP_BANNER_TIME = 2.4f;
+
+static unsigned int pf_rand(unsigned int& state) {
+    state ^= state << 13;
+    state ^= state >> 17;
+    state ^= state << 5;
+    return state;
+}
+
+static float pf_rand01(unsigned int& state) {
+    return (float)(pf_rand(state) & 0xFFFFFFu) / (float)0xFFFFFFu;
+}
 
 static const float GRENADE_THROW_SPEED = 500.0f;
 static const int GRENADE_DAMAGE = 40;
@@ -112,6 +137,8 @@ static void draw_bar_screen(float x, float y, float width, float height, float f
 
 static void draw_hud(int playerHealth, int level, float climbProgress,
                       WeaponType activeWeapon, BulletUpgrade activeUpgrade,
+                      BulletUpgrade tempUpgrade, int tempShotsLeft,
+                      int bombCharges, bool hasShield,
                       const Boss& boss, GamePhase phase,
                       int windowWidth, int windowHeight) {
     // Health.
@@ -129,6 +156,29 @@ static void draw_hud(int playerHealth, int level, float climbProgress,
     char upgradeLine[48];
     snprintf(upgradeLine, sizeof(upgradeLine), "UPGRADE: %s", bullet_upgrade_name(activeUpgrade));
     renderer_draw_text_screen(upgradeLine, 16.0f, 58.0f, 1.5f, 0.65f, 0.95f, 0.8f);
+
+    // One-time temp upgrade charges.
+    if (tempShotsLeft > 0) {
+        char tempLine[48];
+        snprintf(tempLine, sizeof(tempLine), "TEMP: %s x%d", bullet_upgrade_name(tempUpgrade),
+                 tempShotsLeft);
+        renderer_draw_text_screen(tempLine, 16.0f, 78.0f, 1.5f, 1.0f, 0.85f, 0.35f);
+    }
+
+    // Stored one-time abilities, right-aligned below the printer bar.
+    if (bombCharges > 0 || hasShield) {
+        char abilityLine[48];
+        if (bombCharges > 0 && hasShield) {
+            snprintf(abilityLine, sizeof(abilityLine), "G: BOMB x%d  SHIELD", bombCharges);
+        } else if (bombCharges > 0) {
+            snprintf(abilityLine, sizeof(abilityLine), "G: BOMB x%d", bombCharges);
+        } else {
+            snprintf(abilityLine, sizeof(abilityLine), "SHIELD");
+        }
+        float abilityWidth = renderer_text_width(abilityLine, 1.5f);
+        renderer_draw_text_screen(abilityLine, (float)windowWidth - 16.0f - abilityWidth, 58.0f,
+                                  1.5f, 0.55f, 0.85f, 1.0f);
+    }
 
     // Level number.
     char levelLine[32];
@@ -291,6 +341,11 @@ int main() {
     SpriteTexture centipedeHeadTexture = enemy_sprite_create_centipede_part(0);
     SpriteTexture centipedeBodyTexture = enemy_sprite_create_centipede_part(1);
     SpriteTexture centipedeTailTexture = enemy_sprite_create_centipede_part(2);
+    HumanoidSprites humanoidFoe = enemy_sprites_create_humanoid(false);
+    HumanoidSprites humanoidFriend = enemy_sprites_create_humanoid(true);
+    HumanoidSprites humanoidCyborg = enemy_sprites_create_cyborg();
+    SpriteTexture dropshipFriendTexture = dropship_sprite_create(false);
+    SpriteTexture dropshipFoeTexture = dropship_sprite_create(true);
     const float ENEMY_SPRITE_SCALE = 2.0f;
 
     PlayerSpriteSet sprites = player_sprites_load();
@@ -361,6 +416,7 @@ int main() {
         float levelEndY = levelStartY - LEVEL_CLIMB_HEIGHT;
         float bestPlayerY = startY;
         float elapsedTime = 0.0f;
+        float victoryTime = 0.0f;
 
         float lastSafeX = player.x;
         float lastSafeY = player.y;
@@ -369,6 +425,36 @@ int main() {
         float stompFlashTimer = 0.0f;
         float stompFlashX = 0.0f;
         float stompFlashY = 0.0f;
+        PickupSystem pickups = pickup_system_create();
+        DropshipSystem ships = dropship_system_create(
+            (unsigned int)(time(nullptr) * 40503u) ^ ((unsigned int)level * 0x85EBCA6Bu) ^ 0xD20F51D0u);
+        if (getenv("PRINTFALL_TEST_DROPSHIP")) {
+            ships.spawnTimer = 0.8f;
+            ships.spawnIntervalMin = 1.8f;
+            ships.spawnIntervalMax = 2.4f;
+        }
+        BulletUpgrade tempUpgrade = BulletUpgrade::None;
+        int tempShotsLeft = 0;
+        int bombCharges = 0;
+        bool hasShield = false;
+        float shieldFlashTimer = 0.0f;
+        float bombFlashTimer = 0.0f;
+        float bombFlashX = 0.0f;
+        float bombFlashY = 0.0f;
+        char pickupBanner[64] = { 0 };
+        float pickupBannerTimer = 0.0f;
+        unsigned int dropRng = (unsigned int)(time(nullptr) * 2654435761u) ^
+                                ((unsigned int)level * 0x9E3779B9u) ^ 0xA53C9E1Du;
+        if (dropRng == 0) dropRng = 0x1234567u;
+
+        if (const char* testVictory = getenv("PRINTFALL_TEST_VICTORY")) {
+            phase = GamePhase::Victory;
+            victoryTime = (float)atof(testVictory);
+            level = BOSS_COUNT;
+            levelStartY = startY - (float)(BOSS_COUNT - 1) * LEVEL_CLIMB_HEIGHT;
+            levelEndY = levelStartY - LEVEL_CLIMB_HEIGHT;
+            bestPlayerY = levelEndY;
+        }
 
         if (const char* testBoss = getenv("PRINTFALL_TEST_BOSS")) {
             int idx = atoi(testBoss);
@@ -435,7 +521,9 @@ int main() {
                         phase = GamePhase::Playing;
                     }
                 } else if (phase == GamePhase::Victory) {
-                    // Frozen until the player restarts with R.
+                    // The arena stays frozen while the ending sequence plays;
+                    // R restarts at any time.
+                    victoryTime += dt;
                 } else {
                     platform_system_update(platforms.data(), (int)platforms.size(), dt);
 
@@ -491,11 +579,22 @@ int main() {
                             player.facingLeft = dirX < 0.0f;
 
                             switch (activeWeapon) {
-                                case WeaponType::Bullet:
+                                case WeaponType::Bullet: {
                                     fireFlashTimer = FIRE_FLASH_DURATION;
                                     fireFlashDirX = dirX;
                                     fireFlashDirY = dirY;
-                                    switch (activeUpgrade) {
+                                    // A temp-upgrade drop overrides the equipped upgrade for
+                                    // a limited number of shots, one charge per trigger pull.
+                                    BulletUpgrade shotUpgrade = activeUpgrade;
+                                    if (tempShotsLeft > 0) {
+                                        shotUpgrade = tempUpgrade;
+                                        tempShotsLeft--;
+                                        if (tempShotsLeft <= 0) {
+                                            tempShotsLeft = 0;
+                                            tempUpgrade = BulletUpgrade::None;
+                                        }
+                                    }
+                                    switch (shotUpgrade) {
                                         case BulletUpgrade::Spread: {
                                             float signs[3] = { -1.0f, 0.0f, 1.0f };
                                             for (float sign : signs) {
@@ -527,6 +626,7 @@ int main() {
                                             break;
                                     }
                                     break;
+                                }
                                 case WeaponType::Grenade:
                                     grenade_system_throw(grenades, playerCenterX, playerCenterY,
                                                           dirX * GRENADE_THROW_SPEED, dirY * GRENADE_THROW_SPEED, false);
@@ -568,6 +668,101 @@ int main() {
                                          dt, playerCenterX, playerCenterY);
                     enemy_system_handle_bullet_hits(enemies, bullets, explosions);
                     explosion_system_update(explosions, dt);
+
+                    // Dropships: crew transports descend from space and set people
+                    // down on platforms around the player.
+                    if (phase == GamePhase::Playing) {
+                        dropship_system_update(ships, enemies, platforms.data(),
+                                                (int)platforms.size(), dt, playerCenterX,
+                                                playerCenterY, cameraY, (float)height);
+                    }
+
+                    // Foe drops: one-time-use pickups fall, settle and expire.
+                    pickup_system_update(pickups, platforms.data(), (int)platforms.size(), dt);
+                    // Defeated machines roll for a drop.
+                    {
+                        float dropX = 0.0f, dropY = 0.0f;
+                        bool dropBig = false;
+                        while (enemy_system_pop_drop_event(&dropX, &dropY, &dropBig)) {
+                            if (phase != GamePhase::Playing) continue;
+                            float chance = dropBig ? 1.0f : 0.24f;
+                            if (pf_rand01(dropRng) > chance) continue;
+                            float roll = pf_rand01(dropRng);
+                            PickupType dropType;
+                            if (roll < 0.50f) {
+                                int pick = (int)(pf_rand01(dropRng) * 4.0f);
+                                if (pick > 3) pick = 3;
+                                dropType = (PickupType)pick;
+                            } else if (roll < 0.75f) {
+                                dropType = PickupType::InkBomb;
+                            } else {
+                                dropType = PickupType::AegisShield;
+                            }
+                            pickup_system_spawn(pickups, dropType, dropX, dropY);
+                        }
+                    }
+
+                    // Collecting a drop arms a one-time upgrade charge or ability.
+                    PickupType collected = PickupType::Count;
+                    if (pickup_system_collect(pickups, player.x, player.y, player.width,
+                                              player.height, &collected)) {
+                        BulletUpgrade picked = pickup_bullet_upgrade(collected);
+                        if (picked != BulletUpgrade::None) {
+                            tempUpgrade = picked;
+                            tempShotsLeft = TEMP_UPGRADE_SHOTS;
+                            snprintf(pickupBanner, sizeof(pickupBanner), "TEMP %s  x%d",
+                                     bullet_upgrade_name(picked), TEMP_UPGRADE_SHOTS);
+                        } else if (collected == PickupType::InkBomb) {
+                            if (bombCharges < MAX_BOMB_CHARGES) bombCharges++;
+                            snprintf(pickupBanner, sizeof(pickupBanner),
+                                     "INK BOMB x%d  -  PRESS G", bombCharges);
+                        } else if (collected == PickupType::AegisShield) {
+                            hasShield = true;
+                            snprintf(pickupBanner, sizeof(pickupBanner), "AEGIS SHIELD");
+                        }
+                        pickupBannerTimer = PICKUP_BANNER_TIME;
+                    }
+
+                    // Stored ability: G detonates an Ink Bomb around the player.
+                    if (input.abilityPressed && bombCharges > 0) {
+                        bombCharges--;
+                        explosion_system_spawn(explosions, playerCenterX, playerCenterY, BOMB_RADIUS);
+                        bombFlashTimer = BOMB_FLASH_DURATION;
+                        bombFlashX = playerCenterX;
+                        bombFlashY = playerCenterY;
+                        for (int e = 0; e < MAX_ENEMIES; e++) {
+                            Enemy& enemy = enemies.enemies[e];
+                            if (!enemy.active) continue;
+                            enemy_system_area_damage(enemy, playerCenterX, playerCenterY,
+                                                     BOMB_RADIUS, BOMB_DAMAGE, &explosions);
+                        }
+                        for (int i = 0; i < MAX_BULLETS; i++) {
+                            Bullet& eb = enemyBullets.bullets[i];
+                            if (!eb.active) continue;
+                            float dx = eb.x - playerCenterX;
+                            float dy = eb.y - playerCenterY;
+                            if (dx * dx + dy * dy <= BOMB_RADIUS * BOMB_RADIUS) eb.active = false;
+                        }
+                        if (phase == GamePhase::BossFight) {
+                            boss_apply_area_damage(boss, playerCenterX, playerCenterY,
+                                                   BOMB_RADIUS, BOMB_BOSS_DAMAGE);
+                        }
+                        snprintf(pickupBanner, sizeof(pickupBanner), "INK BOMB!");
+                        pickupBannerTimer = 1.2f;
+                    }
+
+                    if (pickupBannerTimer > 0.0f) {
+                        pickupBannerTimer -= dt;
+                        if (pickupBannerTimer < 0.0f) pickupBannerTimer = 0.0f;
+                    }
+                    if (shieldFlashTimer > 0.0f) {
+                        shieldFlashTimer -= dt;
+                        if (shieldFlashTimer < 0.0f) shieldFlashTimer = 0.0f;
+                    }
+                    if (bombFlashTimer > 0.0f) {
+                        bombFlashTimer -= dt;
+                        if (bombFlashTimer < 0.0f) bombFlashTimer = 0.0f;
+                    }
 
                     if (phase == GamePhase::Playing) {
                         size_t platformsBefore = platforms.size();
@@ -618,13 +813,37 @@ int main() {
                         boss_update(boss, dt, cameraY, shaftWidth, playerCenterX, playerCenterY,
                                     printer.x);
 
+                        // The Borg cube drops solder cyborgs from its underside.
+                        if (boss.dropPending) {
+                            boss.dropPending = false;
+                            int aliveCyborgs = 0;
+                            for (int i = 0; i < MAX_ENEMIES; i++) {
+                                const Enemy& e = enemies.enemies[i];
+                                if (e.active && e.type == EnemyType::Humanoid && !e.friendly) aliveCyborgs++;
+                            }
+                            if (aliveCyborgs < 3) {
+                                float lo = boss.dropX - 120.0f;
+                                float hi = boss.dropX + 120.0f;
+                                if (lo < 30.0f) lo = 30.0f;
+                                if (hi > shaftWidth - 30.0f) hi = shaftWidth - 30.0f;
+                                if (hi - lo < 80.0f) hi = lo + 80.0f;
+                                enemy_system_spawn_humanoid(enemies, boss.dropX, boss.dropY, false,
+                                                             lo, hi, 34, true);
+                            }
+                        }
+
                         if (boss.health <= 0) {
                             boss_clear_attacks(boss);
+                            for (int i = 0; i < MAX_ENEMIES; i++) {
+                                Enemy& e = enemies.enemies[i];
+                                if (e.active && e.type == EnemyType::Humanoid && !e.friendly) e.active = false;
+                            }
                             boss.weakPointExposed = false;
                             boss.state = BossState::Dormant;
                             boss_spawn_death_explosions(boss, explosions);
                             phase = (level >= BOSS_COUNT) ? GamePhase::Victory
                                                           : GamePhase::UpgradeChoice;
+                            victoryTime = 0.0f;
                         }
                     }
 
@@ -635,6 +854,9 @@ int main() {
                             for (int i = 0; i < MAX_ENEMIES; i++) {
                                 enemies.enemies[i].active = false;
                             }
+                            enemy_system_clear_drop_events();
+                            pickup_system_clear(pickups);
+                            dropship_system_clear(ships);
                             bossRespawnX = player.onGround ? player.x : lastSafeX;
                             bossRespawnY = player.onGround ? player.y : lastSafeY;
                             boss_begin_fight(boss);
@@ -696,13 +918,14 @@ int main() {
                         // Rolling: no damage, but don't advance the normal hit-invuln timer.
                     } else {
                         bool wasHit = false;
+                        int pendingDamage = 0;
 
                         for (int i = 0; i < MAX_ENEMIES; i++) {
                             const Enemy& enemy = enemies.enemies[i];
                             if (!enemy.active) continue;
                             if (enemy_system_overlaps_box(enemy, player.x, player.y,
                                                           player.width, player.height)) {
-                                playerHealth -= ENEMY_CONTACT_DAMAGE;
+                                pendingDamage += ENEMY_CONTACT_DAMAGE;
                                 wasHit = true;
                                 break;
                             }
@@ -714,7 +937,7 @@ int main() {
                                 if (!bullet.active) continue;
                                 if (aabb_overlap(player.x, player.y, player.width, player.height,
                                                   bullet.x, bullet.y, 1.0f, 1.0f)) {
-                                    playerHealth -= ENEMY_BULLET_DAMAGE;
+                                    pendingDamage += ENEMY_BULLET_DAMAGE;
                                     bullet.active = false;
                                     wasHit = true;
                                     break;
@@ -730,17 +953,26 @@ int main() {
                                 boss_shot_hits_player(boss, player.x, player.y,
                                                       player.width, player.height,
                                                       &bossHitDamage)) {
-                                playerHealth -= bossHitDamage;
+                                pendingDamage += bossHitDamage;
                                 wasHit = true;
                             }
                         }
 
                         if (!wasHit && player.tookHazardDamageThisFrame) {
-                            playerHealth -= (int)(HAZARD_DAMAGE_PER_SECOND * dt);
+                            pendingDamage += (int)(HAZARD_DAMAGE_PER_SECOND * dt);
                             wasHit = true;
                         }
 
                         if (wasHit) {
+                            if (hasShield && pendingDamage > 0) {
+                                // One-time Aegis Shield absorbs the whole hit.
+                                hasShield = false;
+                                shieldFlashTimer = SHIELD_FLASH_DURATION;
+                                snprintf(pickupBanner, sizeof(pickupBanner), "SHIELD BROKEN!");
+                                pickupBannerTimer = 2.0f;
+                            } else {
+                                playerHealth -= pendingDamage;
+                            }
                             playerInvulnTimer = ENEMY_CONTACT_INVULN_TIME;
                         }
                     }
@@ -1092,6 +1324,12 @@ int main() {
                 }
             }
 
+            // Dropships descending from space above the climb.
+            dropship_draw(ships, elapsedTime, dropshipFriendTexture, dropshipFoeTexture);
+
+            // One-time-use drops resting in the world.
+            pickup_draw(pickups, elapsedTime, upgradeIcons);
+
             for (int i = 0; i < MAX_ENEMIES; i++) {
                 const Enemy& enemy = enemies.enemies[i];
                 if (!enemy.active) continue;
@@ -1170,6 +1408,24 @@ int main() {
                     case EnemyType::Flyer:  enemyTexture = &flyerTexture;  break;
                     case EnemyType::Turret: enemyTexture = &turretTexture; break;
                     case EnemyType::Centipede: enemyTexture = &centipedeHeadTexture; break;
+                    case EnemyType::Humanoid: enemyTexture = &humanoidFoe.frames[0]; break;
+                }
+
+                // Humanoids animate: 4-frame run cycle on the ground, a stride
+                // pose in the air, and a standing/waving frame when still.
+                if (enemy.type == EnemyType::Humanoid) {
+                    const HumanoidSprites& hs = enemy.friendly
+                                                    ? humanoidFriend
+                                                    : (enemy.cyborg ? humanoidCyborg : humanoidFoe);
+                    int frameIndex;
+                    if (!enemy.onGround) {
+                        frameIndex = 1;
+                    } else if (std::fabs(enemy.velocityX) > 1.0f) {
+                        frameIndex = (int)(enemy.bobTime * 10.0f) & 3;
+                    } else {
+                        frameIndex = 4;
+                    }
+                    enemyTexture = &hs.frames[frameIndex];
                 }
 
                 float drawX = enemy.x + enemy.width * 0.5f - enemySpriteSize * 0.5f;
@@ -1178,6 +1434,11 @@ int main() {
                     drawY = enemy.y + (enemy.height - enemySpriteSize) * 0.5f;
                 } else {
                     drawY = enemy.y + enemy.height - enemySpriteSize;
+                }
+                if (enemy.type == EnemyType::Humanoid && enemy.onGround) {
+                    if (std::fabs(enemy.velocityX) > 1.0f) {
+                        drawY -= std::fabs(std::sin(enemy.bobTime * 10.0f)) * 2.0f; // footfall bounce
+                    }
                 }
 
                 if (enemy.isBeingPrinted) {
@@ -1190,7 +1451,31 @@ int main() {
                     continue;
                 }
 
-                sprite_draw(*enemyTexture, drawX, drawY, ENEMY_SPRITE_SCALE, enemy.velocityX < 0.0f);
+                bool flipSprite = enemy.type == EnemyType::Humanoid
+                                      ? enemy.facingX < 0.0f
+                                      : enemy.velocityX < 0.0f;
+                sprite_draw(*enemyTexture, drawX, drawY, ENEMY_SPRITE_SCALE, flipSprite);
+
+                // Friendly settlers get a little pixel heart floating overhead.
+                if (enemy.type == EnemyType::Humanoid && enemy.friendly) {
+                    float pulse = 0.5f + 0.5f * std::sin(elapsedTime * 4.0f + enemy.x * 0.05f);
+                    float gx = enemy.x + enemy.width * 0.5f;
+                    float gy = drawY - 8.0f - pulse * 2.5f;
+                    renderer_draw_circle(gx, gy + 4.0f, 9.0f + pulse * 2.0f, 1.0f, 0.45f, 0.55f, 0.12f);
+                    static const int heartShape[4][5] = {
+                        { 1, 0, 1, 0, 1 },
+                        { 1, 1, 1, 1, 1 },
+                        { 0, 1, 1, 1, 0 },
+                        { 0, 0, 1, 0, 0 },
+                    };
+                    for (int ry = 0; ry < 4; ry++) {
+                        for (int rx = 0; rx < 5; rx++) {
+                            if (!heartShape[ry][rx]) continue;
+                            renderer_draw_rect(gx - 5.0f + rx * 2.0f, gy + ry * 2.0f, 2.0f, 2.0f,
+                                               1.0f, 0.34f, 0.46f, 0.95f);
+                        }
+                    }
+                }
 
                 // Pixel-art impact spark instead of a flat white box on hit.
                 if (enemy.hitFlashTimer > 0.0f) {
@@ -1347,23 +1632,59 @@ int main() {
                                    muzzleY + fireFlashDirY * 10.0f, 4.0f, fr, fg, fb, 0.7f * t);
             }
 
+            // Aegis Shield bubble around the player while a charge is held.
+            if (hasShield || shieldFlashTimer > 0.0f) {
+                float pcx = player.x + player.width * 0.5f;
+                float pcy = player.y + player.height * 0.5f;
+                float pulse = 0.5f + 0.5f * std::sin(elapsedTime * 5.0f);
+                float a = hasShield ? 1.0f : clamp01(shieldFlashTimer / SHIELD_FLASH_DURATION);
+                float radius = hasShield ? 31.0f + pulse * 2.0f : 31.0f + (1.0f - a) * 22.0f;
+                renderer_draw_circle(pcx, pcy, radius + 4.0f, 0.4f, 0.8f, 1.0f, 0.10f * a);
+                renderer_draw_circle(pcx, pcy, radius, 0.55f, 0.88f, 1.0f, 0.12f * a);
+                renderer_draw_circle(pcx, pcy, radius - 2.0f, 0.20f, 0.50f, 0.85f, 0.08f * a);
+                for (int k = 0; k < 6; k++) {
+                    float ang = elapsedTime * 1.7f + (float)k * 1.0471976f;
+                    float nx = pcx + std::cos(ang) * radius;
+                    float ny = pcy + std::sin(ang) * radius;
+                    renderer_draw_rect(nx - 1.5f, ny - 1.5f, 3.0f, 3.0f, 0.8f, 0.95f, 1.0f, 0.9f * a);
+                }
+            }
+
+            // Ink Bomb detonation ring.
+            if (bombFlashTimer > 0.0f) {
+                float u = 1.0f - clamp01(bombFlashTimer / BOMB_FLASH_DURATION);
+                float radius = 36.0f + (BOMB_RADIUS - 36.0f) * std::sqrt(u);
+                float a = 1.0f - u;
+                renderer_draw_circle(bombFlashX, bombFlashY, radius, 1.0f, 0.35f, 0.65f, 0.20f * a);
+                for (int k = 0; k < 14; k++) {
+                    float ang = (float)k * 0.44879895f + 0.2f;
+                    float r0 = radius * 0.86f;
+                    renderer_draw_line(bombFlashX + std::cos(ang) * r0, bombFlashY + std::sin(ang) * r0,
+                                       bombFlashX + std::cos(ang) * radius, bombFlashY + std::sin(ang) * radius,
+                                       4.0f, 1.0f, 0.55f, 0.85f, 0.95f * a);
+                }
+            }
+
             // HUD.
             float climbProgress = clamp01((levelStartY - bestPlayerY) / LEVEL_CLIMB_HEIGHT);
             if (phase != GamePhase::Playing) {
                 climbProgress = 1.0f;
             }
             draw_hud(playerHealth, level, climbProgress, activeWeapon, activeUpgrade,
+                     tempUpgrade, tempShotsLeft, bombCharges, hasShield,
                      boss, phase, width, height);
+
+            // Pickup / ability banner.
+            if (pickupBannerTimer > 0.0f) {
+                float a = pickupBannerTimer > 0.5f ? 1.0f : pickupBannerTimer / 0.5f;
+                draw_centered_text(pickupBanner, (float)width * 0.5f, 112.0f, 2.0f,
+                                   1.0f, 0.92f, 0.55f, a);
+            }
 
             if (phase == GamePhase::UpgradeChoice) {
                 draw_upgrade_choices(activeUpgrade, upgradeIcons, width, height);
             } else if (phase == GamePhase::Victory) {
-                renderer_draw_rect_screen(0.0f, 0.0f, (float)width, (float)height,
-                                          0.02f, 0.02f, 0.05f, 0.7f);
-                draw_centered_text("ALL BOSSES DEFEATED", (float)width * 0.5f, 400.0f, 3.0f,
-                                   1.0f, 0.9f, 0.4f);
-                draw_centered_text("PRESS R TO RESTART", (float)width * 0.5f, 470.0f, 2.0f,
-                                   0.85f, 0.9f, 1.0f);
+                ending_draw(victoryTime, width, height);
             }
 
             if (paused) {

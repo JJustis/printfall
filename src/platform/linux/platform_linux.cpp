@@ -95,6 +95,7 @@ bool platform_pump_events(PlatformWindow* pw) {
     pw->input.firePressed = false;
     pw->input.weaponCyclePressed = false;
     pw->input.upgradeCyclePressed = false;
+    pw->input.abilityPressed = false;
     pw->input.rollPressed = false;
     pw->input.pausePressed = false;
     pw->input.restartPressed = false;
@@ -163,6 +164,11 @@ bool platform_pump_events(PlatformWindow* pw) {
                     case XK_q:
                         if (isPressed) {
                             pw->input.upgradeCyclePressed = true;
+                        }
+                        break;
+                    case XK_g:
+                        if (isPressed) {
+                            pw->input.abilityPressed = true;
                         }
                         break;
                     case XK_p:

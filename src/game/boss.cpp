@@ -1,4 +1,5 @@
 #include "boss.h"
+#include "boss_sprites.h"
 #include "renderer.h"
 
 #include <cmath>
@@ -6,6 +7,8 @@
 static const float PI_F = 3.14159265f;
 static const float TAU_F = 6.2831853f;
 static const float HIT_FLASH_DURATION = 0.12f;
+
+static const BossSpriteSet& sprites() { return boss_sprites_get(); }
 
 // ---------------------------------------------------------------------------
 // Tuning
@@ -52,6 +55,37 @@ static const float SHRED_UNLOCK_TIME = 3.85f;
 static const float SHRED_BEAM_CHARGE_TIME = SHRED_BEAM_START - SHRED_LOCK_START;
 static const int SHRED_BEAM_DAMAGE = 18;
 static const int SHRED_BLADE_DAMAGE = 18;
+
+
+// VOID LEVIATHAN (level 5) - THE LASER POINTER
+static const float POINTER_TELEGRAPH = 0.9f;
+static const float POINTER_FIRE = 0.34f;
+static const float POINTER_1_START = 1.15f;
+static const float POINTER_2_START = 3.3f;
+static const int POINTER_LASER_DAMAGE = 20;
+static const int POINTER_LASER_SAMPLES = 7;
+
+static const float LEVI_HUNT_TIME = 5.2f;
+static const float LEVI_EXPOSE_TIME = 5.6f;
+static const float LEVI_WINDOW_CAP = 60.0f;
+static const int LEVI_MAX_HEALTH = 225;
+static const int LEVI_CONTACT_DAMAGE = 22;
+
+// VOID ANGLER (level 6) - THE MORTAR POD
+static const float ANGLER_HUNT_TIME = 4.8f;
+static const float ANGLER_LURE_TIME = 5.2f;
+static const float ANGLER_WINDOW_CAP = 60.0f;
+static const int ANGLER_MAX_HEALTH = 245;
+static const int ANGLER_BITE_DAMAGE = 24;
+static const int ANGLER_GRENADE_DAMAGE = 16;
+
+// NEBULA JELLY (level 7) - THE BORG CUBE
+static const float JELLY_DRIFT_TIME = 5.4f;
+static const float JELLY_EXPOSE_TIME = 5.6f;
+static const float JELLY_WINDOW_CAP = 60.0f;
+static const int JELLY_MAX_HEALTH = 270;
+static const int JELLY_TENTACLE_DAMAGE = 18;
+static const float GRENADE_GRAVITY = 640.0f;
 
 // ---------------------------------------------------------------------------
 // Small helpers
@@ -159,6 +193,18 @@ static void fire_aimed_saw(Boss& boss, float ox, float oy, float targetX, float 
     if (shot) shot->spin = (float)(boss.burstIndex & 3) * 0.6f;
 }
 
+// Lobs a grenade along a ballistic arc so it lands near (targetX, targetY).
+static BossShot* fire_lob(Boss& boss, float ox, float oy, float targetX, float targetY,
+                          int damage, float r, float g, float b) {
+    float dx = targetX - ox;
+    float dy = targetY - oy;
+    float flight = clampf(0.95f + std::fabs(dx) / 820.0f, 0.9f, 1.55f);
+    float vx = dx / flight;
+    float vy = (dy - 0.5f * GRENADE_GRAVITY * flight * flight) / flight;
+    return spawn_shot(boss, BossShotType::Grenade, ox, oy, vx, vy, 9.0f, damage,
+                      r, g, b, GRENADE_GRAVITY, 3.2f, 0.0f);
+}
+
 static void update_shots(Boss& boss, float dt) {
     for (int i = 0; i < MAX_BOSS_SHOTS; i++) {
         BossShot& shot = boss.shots[i];
@@ -192,6 +238,9 @@ const char* boss_name(BossType type) {
         case BossType::Embosser:    return "THE EMBOSSER";
         case BossType::InkHydra:    return "INK HYDRA";
         case BossType::Shredder:    return "THE SHREDDER";
+        case BossType::VoidLeviathan: return "THE LASER POINTER";
+        case BossType::VoidAngler:  return "THE MORTAR POD";
+        case BossType::NebulaJelly: return "THE BORG CUBE";
         default:                    return "BOSS";
     }
 }
@@ -203,6 +252,9 @@ void boss_accent_color(BossType type, float* r, float* g, float* b) {
         case BossType::Embosser:    cr = 1.0f;  cg = 0.72f; cb = 0.30f; break;
         case BossType::InkHydra:    cr = 1.0f;  cg = 0.38f; cb = 0.85f; break;
         case BossType::Shredder:    cr = 0.80f; cg = 0.86f; cb = 1.0f;  break;
+        case BossType::VoidLeviathan: cr = 1.0f;  cg = 0.38f; cb = 0.28f; break;
+        case BossType::VoidAngler:  cr = 1.0f;  cg = 0.62f; cb = 0.26f; break;
+        case BossType::NebulaJelly: cr = 0.42f; cg = 1.0f;  cb = 0.55f; break;
         default: break;
     }
     if (r) *r = cr;
@@ -217,6 +269,9 @@ const char* boss_hint(const Boss& boss) {
             case BossType::Embosser:    return "SMASH THE HOT DIE!";
             case BossType::InkHydra:    return "BLAST THE INK HEART!";
             case BossType::Shredder:    return "HIT THE MOTOR CORE!";
+            case BossType::VoidLeviathan: return "BLAST THE LASER CORE!";
+            case BossType::VoidAngler:  return "BLAST THE POD CORE!";
+            case BossType::NebulaJelly: return "BURN THE CUBE CORE!";
             default: break;
         }
     }
@@ -225,6 +280,9 @@ const char* boss_hint(const Boss& boss) {
         case BossType::Embosser:    return "DODGE THE PRESS!";
         case BossType::InkHydra:    return "DODGE THE INK BARRAGE!";
         case BossType::Shredder:    return "DODGE THE SAW BLADES!";
+        case BossType::VoidLeviathan: return "DODGE THE LASER POINTER!";
+        case BossType::VoidAngler:  return "DODGE THE MORTAR SHELLS!";
+        case BossType::NebulaJelly: return "DODGE THE SOLDER CYBORGS!";
         default: break;
     }
     return "";
@@ -255,6 +313,21 @@ Boss boss_create(BossType type, int level) {
             boss.maxHealth = SHRED_MAX_HEALTH;
             boss.width = 66.0f;
             boss.height = 52.0f;
+            break;
+        case BossType::VoidLeviathan:
+            boss.maxHealth = LEVI_MAX_HEALTH;
+            boss.width = 58.0f;
+            boss.height = 52.0f;
+            break;
+        case BossType::VoidAngler:
+            boss.maxHealth = ANGLER_MAX_HEALTH;
+            boss.width = 48.0f;
+            boss.height = 48.0f;
+            break;
+        case BossType::NebulaJelly:
+            boss.maxHealth = JELLY_MAX_HEALTH;
+            boss.width = 50.0f;
+            boss.height = 42.0f;
             break;
         default:
             boss.maxHealth = 100;
@@ -317,6 +390,27 @@ void boss_begin_fight(Boss& boss) {
             boss.state = BossState::ShredderSweep;
             boss.stateDuration = SHRED_SWEEP_TIME;
             boss.fireTimer = 0.7f;
+            break;
+        case BossType::VoidLeviathan:
+            boss.state = BossState::LeviathanHunt;
+            boss.stateDuration = LEVI_HUNT_TIME;
+            boss.moveX = 360.0f;
+            boss.fireTimer = 0.6f;
+            boss.secondaryTimer = 1.6f;
+            break;
+        case BossType::VoidAngler:
+            boss.state = BossState::AnglerHunt;
+            boss.stateDuration = ANGLER_HUNT_TIME;
+            boss.moveX = 360.0f;
+            boss.beamActive = 1.0f;
+            boss.fireTimer = 0.8f;
+            break;
+        case BossType::NebulaJelly:
+            boss.state = BossState::JellyDrift;
+            boss.stateDuration = JELLY_DRIFT_TIME;
+            boss.moveX = 360.0f;
+            boss.fireTimer = 1.2f;
+            boss.secondaryTimer = 1.0f;
             break;
         default:
             break;
@@ -685,6 +779,255 @@ static void update_shredder(Boss& boss, float dt, float cameraTopY, float shaftW
     }
 }
 
+
+static void update_leviathan(Boss& boss, float dt, float cameraTopY, float shaftWidth,
+                             float playerX, float playerY) {
+    boss.movePhase += dt;
+    bool exposing = (boss.state == BossState::LeviathanExpose);
+    float center = shaftWidth * 0.5f;
+
+    float headX, headY;
+    if (!exposing) {
+        float t = boss.movePhase * 0.95f;
+        headX = center + std::sin(t) * (shaftWidth * 0.5f - 150.0f);
+        headY = cameraTopY + 165.0f + std::sin(boss.movePhase * 1.9f) * 40.0f;
+    } else {
+        // Slow lateral sway while the emitter iris is open.
+        float target = center + std::sin(boss.movePhase * 0.5f + 1.0f) * 150.0f;
+        boss.moveX += (target - boss.moveX) * (1.0f - std::exp(-2.0f * dt));
+        headX = boss.moveX;
+        headY = cameraTopY + 152.0f + std::sin(boss.movePhase * 1.4f) * 14.0f;
+    }
+    if (headX < 120.0f) headX = 120.0f;
+    if (headX > shaftWidth - 120.0f) headX = shaftWidth - 120.0f;
+    boss.moveX = headX;
+    boss.beamActive = 0.0f;
+    boss.spinAngle += dt * (exposing ? 1.4f : 2.6f);
+
+    // Emitter lens (weak point when the iris opens) sits at the turret centre.
+    boss.x = headX;
+    boss.y = headY + 4.0f;
+    boss.bodyCenterX = headX;
+    boss.bodyCenterY = headY + 8.0f;
+    boss.bodyWidth = 260.0f;
+    boss.bodyHeight = 110.0f;
+
+    set_hazard(boss, 0, headX - 58.0f, headY - 32.0f, 116.0f, 84.0f, LEVI_CONTACT_DAMAGE);
+
+    float lensX = headX;
+    float lensY = headY + 4.0f;
+
+    if (!exposing) {
+        // Laser pointer: the red sight line chases the player, then locks and
+        // fires a straight beam along the pointed direction.
+        float t = boss.stateTimer;
+        float starts[2] = { POINTER_1_START, POINTER_2_START };
+        bool tele = false;
+        bool firing = false;
+        float charge = 0.0f;
+        for (int e = 0; e < 2; e++) {
+            float s0 = starts[e];
+            if (t >= s0 && t < s0 + POINTER_TELEGRAPH) {
+                tele = true;
+                charge = (t - s0) / POINTER_TELEGRAPH;
+            } else if (t >= s0 + POINTER_TELEGRAPH && t < s0 + POINTER_TELEGRAPH + POINTER_FIRE) {
+                firing = true;
+                charge = 1.0f;
+            }
+        }
+        boss.beamCharge = charge;
+        boss.beamActive = firing ? 1.0f : 0.0f;
+        if (tele) {
+            boss.pressX = playerX;
+            boss.pressY = playerY;
+            boss.pressFromX = lensX;
+            boss.pressFromY = lensY;
+        } else if (firing) {
+            float dx = boss.pressX - boss.pressFromX;
+            float dy = boss.pressY - boss.pressFromY;
+            float len = std::sqrt(dx * dx + dy * dy);
+            if (len < 1.0f) { dx = 0.0f; dy = 1.0f; len = 1.0f; }
+            float ux = dx / len;
+            float uy = dy / len;
+            float span = 1050.0f;
+            float step = span / (float)POINTER_LASER_SAMPLES;
+            for (int i = 0; i < POINTER_LASER_SAMPLES; i++) {
+                float s = 96.0f + step * ((float)i + 0.5f);
+                float bx = boss.pressFromX + ux * s;
+                float by = boss.pressFromY + uy * s;
+                set_hazard(boss, 1 + i, bx - 22.0f, by - 22.0f, 44.0f, 44.0f, POINTER_LASER_DAMAGE);
+            }
+        } else {
+            boss.pressFromX = lensX;
+            boss.pressFromY = lensY;
+        }
+
+        // Slow ring burst of ink orbs.
+        boss.secondaryTimer -= dt;
+        if (boss.secondaryTimer <= 0.0f) {
+            boss.secondaryTimer = 2.7f;
+            const int RING = 9;
+            float base = boss.age * 0.9f;
+            for (int k = 0; k < RING; k++) {
+                float a = base + (float)k * TAU_F / (float)RING;
+                spawn_shot(boss, BossShotType::InkOrb, lensX, lensY,
+                           std::cos(a) * 165.0f, std::sin(a) * 165.0f,
+                           7.0f, 7, 0.30f, 0.80f, 1.0f, 0.0f, 5.0f, 0.0f);
+            }
+        }
+        if (boss.stateTimer >= LEVI_HUNT_TIME) {
+            boss.state = BossState::LeviathanExpose;
+            boss.stateTimer = 0.0f;
+            boss.stateDuration = LEVI_EXPOSE_TIME;
+            begin_window(boss, LEVI_EXPOSE_TIME, LEVI_WINDOW_CAP);
+            boss.fireTimer = 0.9f;
+            boss.secondaryTimer = 2.0f;
+            boss.beamCharge = 0.0f;
+            boss.beamActive = 0.0f;
+        }
+    } else {
+        boss.beamCharge = 0.0f;
+        boss.beamActive = 0.0f;
+        boss.fireTimer -= dt;
+        if (boss.fireTimer <= 0.0f) {
+            boss.fireTimer = 1.25f;
+            fire_aimed_fan(boss, lensX, lensY + 10.0f, playerX, playerY, 1, 0.0f, 215.0f,
+                           7.0f, 6, 1.0f, 0.55f, 0.28f);
+        }
+        if (window_done(boss)) {
+            end_window(boss);
+            boss.state = BossState::LeviathanHunt;
+            boss.stateTimer = 0.0f;
+            boss.stateDuration = LEVI_HUNT_TIME;
+            boss.fireTimer = 0.5f;
+            boss.secondaryTimer = 1.2f;
+            boss.burstIndex = 0;
+        }
+    }
+}
+
+static void update_angler(Boss& boss, float dt, float cameraTopY, float shaftWidth,
+                          float playerX, float playerY) {
+    boss.movePhase += dt;
+    bool exposing = (boss.state == BossState::AnglerLure);
+    float center = shaftWidth * 0.5f;
+    float bodyY = cameraTopY + 176.0f + std::sin(boss.movePhase * 1.3f) * 10.0f;
+
+    float amp = exposing ? 90.0f : 130.0f;
+    float target = center + std::sin(boss.movePhase * (exposing ? 0.5f : 0.7f)) * amp;
+    boss.moveX += (target - boss.moveX) * (1.0f - std::exp(-2.4f * dt));
+    if (boss.moveX < 130.0f) boss.moveX = 130.0f;
+    if (boss.moveX > shaftWidth - 130.0f) boss.moveX = shaftWidth - 130.0f;
+    boss.pressY = 0.0f;
+
+    // Core hatch (weak point) sits at the pod's porthole.
+    boss.x = boss.moveX;
+    boss.y = bodyY - 12.0f;
+    boss.bodyCenterX = boss.moveX;
+    boss.bodyCenterY = bodyY - 4.0f;
+    boss.bodyWidth = 150.0f;
+    boss.bodyHeight = 190.0f;
+
+    set_hazard(boss, 0, boss.moveX - 34.0f, bodyY - 52.0f, 68.0f, 112.0f, ANGLER_BITE_DAMAGE);
+
+    float muzzleX = boss.moveX;
+    float muzzleY = bodyY + 46.0f;
+
+    if (!exposing) {
+        boss.fireTimer -= dt;
+        if (boss.fireTimer <= 0.0f) {
+            boss.fireTimer = 1.25f;
+            fire_lob(boss, muzzleX, muzzleY, playerX, playerY, ANGLER_GRENADE_DAMAGE,
+                     1.0f, 0.68f, 0.30f);
+        }
+        boss.secondaryTimer -= dt;
+        if (boss.secondaryTimer <= 0.0f) {
+            boss.secondaryTimer = 4.2f;
+            for (int k = -1; k <= 1; k++) {
+                fire_lob(boss, muzzleX, muzzleY, playerX + (float)k * 88.0f, playerY,
+                         ANGLER_GRENADE_DAMAGE, 1.0f, 0.68f, 0.30f);
+            }
+        }
+        if (boss.stateTimer >= ANGLER_HUNT_TIME) {
+            boss.state = BossState::AnglerLure;
+            boss.stateTimer = 0.0f;
+            boss.stateDuration = ANGLER_LURE_TIME;
+            begin_window(boss, ANGLER_LURE_TIME, ANGLER_WINDOW_CAP);
+            boss.fireTimer = 1.1f;
+        }
+    } else {
+        boss.fireTimer -= dt;
+        if (boss.fireTimer <= 0.0f) {
+            boss.fireTimer = 1.5f;
+            fire_lob(boss, muzzleX, muzzleY, playerX, playerY, ANGLER_GRENADE_DAMAGE,
+                     1.0f, 0.68f, 0.30f);
+        }
+        if (window_done(boss)) {
+            end_window(boss);
+            boss.state = BossState::AnglerHunt;
+            boss.stateTimer = 0.0f;
+            boss.stateDuration = ANGLER_HUNT_TIME;
+            boss.fireTimer = 0.7f;
+            boss.secondaryTimer = 2.0f;
+        }
+    }
+}
+
+static void update_jelly(Boss& boss, float dt, float cameraTopY, float shaftWidth,
+                         float playerX, float playerY) {
+    (void)playerX;
+    (void)playerY;
+    boss.movePhase += dt;
+    bool exposing = (boss.state == BossState::JellyExpose);
+    float center = shaftWidth * 0.5f;
+    float amp = exposing ? 70.0f : 190.0f;
+    float targetX = center + std::sin(boss.movePhase * (exposing ? 0.45f : 0.55f)) * amp;
+    boss.moveX += (targetX - boss.moveX) * (1.0f - std::exp(-2.2f * dt));
+    if (boss.moveX < 120.0f) boss.moveX = 120.0f;
+    if (boss.moveX > shaftWidth - 120.0f) boss.moveX = shaftWidth - 120.0f;
+
+    float pulse = std::sin(boss.age * (exposing ? 5.0f : 2.4f));
+    float bodyY = cameraTopY + 128.0f + pulse * (exposing ? 3.0f : 5.0f);
+
+    // Core alcove (weak point) sits at the centre of the cube's front face.
+    boss.x = boss.moveX;
+    boss.y = bodyY;
+    boss.bodyCenterX = boss.moveX;
+    boss.bodyCenterY = bodyY;
+    boss.bodyWidth = 112.0f;
+    boss.bodyHeight = 104.0f;
+
+    set_hazard(boss, 0, boss.moveX - 56.0f, bodyY - 52.0f, 112.0f, 104.0f, JELLY_TENTACLE_DAMAGE);
+
+    // Drop a fresh solder cyborg from the underside at a steady pace.  The game
+    // loop consumes the pending drop and caps how many are alive at once.
+    boss.fireTimer -= dt;
+    if (boss.fireTimer <= 0.0f) {
+        boss.fireTimer = exposing ? 2.9f : 2.6f;
+        boss.dropPending = true;
+        boss.dropX = boss.moveX + ((boss.burstIndex & 1) ? 22.0f : -22.0f) - 11.0f;
+        boss.dropY = bodyY + 44.0f;
+        boss.burstIndex++;
+    }
+
+    if (exposing) {
+        if (window_done(boss)) {
+            end_window(boss);
+            boss.state = BossState::JellyDrift;
+            boss.stateTimer = 0.0f;
+            boss.stateDuration = JELLY_DRIFT_TIME;
+            boss.fireTimer = 1.6f;
+            boss.burstIndex = 0;
+        }
+    } else if (boss.stateTimer >= JELLY_DRIFT_TIME) {
+        boss.state = BossState::JellyExpose;
+        boss.stateTimer = 0.0f;
+        boss.stateDuration = JELLY_EXPOSE_TIME;
+        begin_window(boss, JELLY_EXPOSE_TIME, JELLY_WINDOW_CAP);
+        boss.fireTimer = 1.5f;
+    }
+}
+
 void boss_update(Boss& boss, float deltaTime, float cameraTopY, float shaftWidth,
                  float playerX, float playerY, float printerX) {
     if (boss.health <= 0 || boss.state == BossState::Dormant) return;
@@ -719,6 +1062,15 @@ void boss_update(Boss& boss, float deltaTime, float cameraTopY, float shaftWidth
             break;
         case BossType::Shredder:
             update_shredder(boss, dt, cameraTopY, shaftWidth, playerX, playerY);
+            break;
+        case BossType::VoidLeviathan:
+            update_leviathan(boss, dt, cameraTopY, shaftWidth, playerX, playerY);
+            break;
+        case BossType::VoidAngler:
+            update_angler(boss, dt, cameraTopY, shaftWidth, playerX, playerY);
+            break;
+        case BossType::NebulaJelly:
+            update_jelly(boss, dt, cameraTopY, shaftWidth, playerX, playerY);
             break;
         default:
             break;
@@ -1341,6 +1693,365 @@ static void draw_shredder(const Boss& boss) {
     }
 }
 
+
+// ---------------------------------------------------------------------------
+// Pixel-art machine helpers (shared by the three print-head bosses)
+// ---------------------------------------------------------------------------
+
+static void draw_tiled_row(const SpriteTexture& tex, int texWidth, float y, float width, float scale) {
+    float tileW = (float)texWidth * scale;
+    for (float x = 0.0f; x < width; x += tileW) {
+        sprite_draw(tex, x, y, scale, false);
+    }
+}
+
+static void draw_sprite_centered(const SpriteTexture& tex, float cx, float cy, float scale, bool flip) {
+    sprite_draw(tex, cx - (float)tex.width * scale * 0.5f, cy - (float)tex.height * scale * 0.5f,
+                scale, flip);
+}
+
+static void draw_link_run(const SpriteTexture& link, int linkHeight,
+                          float x1, float y1, float x2, float y2, float scale);
+
+// Overhead riveted gantry rail with two bolted bogies, a hazard-striped
+// cross-beam, twin hanger rods and a spreader beam carrying the print-head
+// carriage like a heavy rail hoist (THE LASER POINTER).
+static void draw_rail_hoist(const Boss& boss, float centerX, float spreaderY) {
+    const BossSpriteSet& sp = sprites();
+    float top = boss.cameraTopY + 22.0f;
+    draw_tiled_row(sp.gantryTile, sp.gantryTileWidth, top, boss.shaftWidth, 2.0f);
+    float trolleyY = top + (float)sp.gantryTileHeight * 2.0f - 8.0f;
+    sprite_draw(sp.trolley, centerX - 56.0f - (float)sp.trolleyWidth, trolleyY, 2.0f, false);
+    sprite_draw(sp.trolley, centerX + 56.0f - (float)sp.trolleyWidth, trolleyY, 2.0f, false);
+    float bridgeTop = trolleyY + (float)sp.trolleyHeight * 2.0f - 6.0f;
+    draw_sprite_centered(sp.bridge, centerX, bridgeTop + (float)sp.bridgeHeight, 2.0f, false);
+    float bridgeBottom = bridgeTop + (float)sp.bridgeHeight * 2.0f;
+    draw_link_run(sp.rod, sp.rodHeight, centerX - 24.0f, bridgeBottom - 4.0f, centerX - 24.0f, spreaderY, 2.0f);
+    draw_link_run(sp.rod, sp.rodHeight, centerX + 24.0f, bridgeBottom - 4.0f, centerX + 24.0f, spreaderY, 2.0f);
+    draw_sprite_centered(sp.spreader, centerX, spreaderY, 2.0f, false);
+}
+
+// Draws rotated pixel links end-to-end along a straight run from (x1,y1) to (x2,y2).
+static void draw_link_run(const SpriteTexture& link, int linkHeight,
+                          float x1, float y1, float x2, float y2, float scale) {
+    float dx = x2 - x1;
+    float dy = y2 - y1;
+    float len = std::sqrt(dx * dx + dy * dy);
+    if (len < 1.0f) return;
+    float ux = dx / len;
+    float uy = dy / len;
+    float linkLen = (float)linkHeight * scale;
+    int count = (int)(len / linkLen + 0.5f);
+    if (count < 1) count = 1;
+    float step = len / (float)count;
+    float angle = std::atan2(-ux, uy);
+    for (int i = 0; i < count; i++) {
+        float d = ((float)i + 0.5f) * step;
+        sprite_draw_rotated(link, x1 + ux * d, y1 + uy * d, scale, angle, false);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// THE LASER POINTER rendering (a rail hoist carriage carrying the print-head)
+// ---------------------------------------------------------------------------
+
+static void draw_leviathan(const Boss& boss) {
+    const BossSpriteSet& sp = sprites();
+    float hx = boss.moveX;
+    float headTop = boss.y - 38.0f; // boss.y is the emitter lens; the carriage hangs above it
+    bool exposing = (boss.state == BossState::LeviathanExpose);
+
+    draw_rail_hoist(boss, hx, headTop);
+
+    // Laser-pointer print head carriage (the head that lays down the platforms).
+    sprite_draw(sp.pointerHead, hx - (float)sp.pointerHeadWidth,
+                headTop, 2.0f, false);
+
+    float nx = boss.x;
+    float ny = boss.y;
+    float pulse = 0.5f + 0.5f * std::sin(boss.age * (exposing ? 9.0f : 4.0f));
+
+    // ---- Laser beam / red pointer sight (drawn over the carriage) ----
+    if (!exposing) {
+        float ox = boss.pressFromX;
+        float oy = boss.pressFromY;
+        if (boss.beamActive > 0.5f) {
+            float dx = boss.pressX - ox;
+            float dy = boss.pressY - oy;
+            float len = std::sqrt(dx * dx + dy * dy);
+            if (len < 1.0f) { dx = 0.0f; dy = 1.0f; len = 1.0f; }
+            float ex = ox + dx / len * 1500.0f;
+            float ey = oy + dy / len * 1500.0f;
+            float flick = 0.85f + 0.15f * std::sin(boss.age * 70.0f);
+            renderer_draw_line(ox, oy, ex, ey, 30.0f, 1.0f, 0.18f, 0.12f, 0.30f);
+            renderer_draw_line(ox, oy, ex, ey, 18.0f, 1.0f, 0.32f, 0.16f, 0.62f * flick);
+            renderer_draw_line(ox, oy, ex, ey, 10.0f, 1.0f, 0.62f, 0.26f, 0.85f);
+            renderer_draw_line(ox, oy, ex, ey, 5.0f, 1.0f, 0.96f, 0.80f, 0.95f);
+            renderer_draw_circle(ox, oy, 26.0f + 5.0f * pulse, 1.0f, 0.45f, 0.25f, 0.55f);
+            renderer_draw_circle(ox, oy, 14.0f, 1.0f, 0.78f, 0.45f, 0.85f);
+            renderer_draw_circle(ox, oy, 7.0f, 1.0f, 0.98f, 0.85f, 0.95f);
+            renderer_draw_circle(boss.pressX, boss.pressY, 20.0f, 1.0f, 0.50f, 0.25f, 0.60f);
+            renderer_draw_circle(boss.pressX, boss.pressY, 10.0f, 1.0f, 0.85f, 0.50f, 0.90f);
+        } else if (boss.beamCharge > 0.0f) {
+            // Telegraph: thin red pointer sight chasing the player, with a dot.
+            float dx = boss.pressX - ox;
+            float dy = boss.pressY - oy;
+            float len = std::sqrt(dx * dx + dy * dy);
+            if (len < 1.0f) { dx = 0.0f; dy = 1.0f; len = 1.0f; }
+            float ex = ox + dx / len * 1500.0f;
+            float ey = oy + dy / len * 1500.0f;
+            float blink = (boss.beamCharge > 0.72f) ? (0.55f + 0.45f * std::sin(boss.age * 46.0f)) : 1.0f;
+            renderer_draw_line(ox, oy, ex, ey, 5.0f, 1.0f, 0.20f, 0.12f, 0.16f + 0.10f * blink);
+            renderer_draw_line(ox, oy, ex, ey, 2.0f, 1.0f, 0.36f, 0.22f, 0.55f + 0.40f * blink);
+            renderer_draw_line(ox, oy, boss.pressX, boss.pressY, 3.0f, 1.0f, 0.42f, 0.20f, 0.80f * blink);
+            float dotR = 7.0f + 3.0f * boss.beamCharge;
+            renderer_draw_circle(boss.pressX, boss.pressY, dotR, 1.0f, 0.30f, 0.20f, 0.40f * blink);
+            renderer_draw_circle(boss.pressX, boss.pressY, dotR * 0.55f, 1.0f, 0.80f, 0.45f, 0.95f * blink);
+            renderer_draw_circle(ox, oy, 6.0f + 3.0f * pulse, 1.0f, 0.45f, 0.25f, 0.45f + 0.35f * boss.beamCharge);
+            renderer_draw_circle(ox, oy, 3.0f, 1.0f, 0.95f, 0.75f, 0.90f);
+        } else {
+            renderer_draw_circle(ox, oy, 4.0f, 1.0f, 0.30f, 0.20f, 0.35f + 0.20f * pulse);
+            renderer_draw_circle(ox, oy, 2.0f, 1.0f, 0.80f, 0.45f, 0.70f + 0.25f * pulse);
+        }
+    }
+
+    // ---- Emitter lens (weak point when the iris opens) ----
+    if (exposing) {
+        renderer_draw_circle(nx, ny, 44.0f + pulse * 5.0f, 1.0f, 0.45f, 0.20f, 0.14f + 0.07f * pulse);
+        renderer_draw_circle(nx, ny, 30.0f, 1.0f, 0.55f, 0.24f, 0.20f);
+        // Iris aperture blades around the lens.
+        for (int k = 0; k < 12; k++) {
+            float a = (float)k * TAU_F / 12.0f + 0.1f * std::sin(boss.age * 2.0f);
+            float b1x = nx + std::cos(a - 0.16f) * 31.0f;
+            float b1y = ny + std::sin(a - 0.16f) * 31.0f;
+            float b2x = nx + std::cos(a + 0.16f) * 31.0f;
+            float b2y = ny + std::sin(a + 0.16f) * 31.0f;
+            float tipX = nx + std::cos(a) * 13.0f;
+            float tipY = ny + std::sin(a) * 13.0f;
+            renderer_draw_triangle(b1x, b1y, b2x, b2y, tipX, tipY, 0.80f, 0.86f, 0.97f, 1.0f);
+            float sx = 0.72f;
+            renderer_draw_triangle(nx + (b1x - nx) * sx, ny + (b1y - ny) * sx,
+                                   nx + (b2x - nx) * sx, ny + (b2y - ny) * sx,
+                                   nx + (tipX - nx) * sx, ny + (tipY - ny) * sx,
+                                   0.58f, 0.63f, 0.76f, 1.0f);
+        }
+        // White-hot laser core.
+        renderer_draw_circle(nx, ny, 14.0f, 0.50f, 0.10f, 0.06f, 1.0f);
+        renderer_draw_circle(nx, ny, 10.5f, 1.0f, 0.45f, 0.20f, 1.0f);
+        renderer_draw_circle(nx - 2.0f, ny - 2.0f, 6.0f, 1.0f, 0.88f, 0.62f, 0.95f);
+        renderer_draw_circle(nx - 4.0f, ny - 4.0f, 2.5f, 1.0f, 1.0f, 1.0f, 0.95f);
+        for (int s = 0; s < 2; s++) {
+            float a0 = boss.age * (s ? -2.2f : 2.6f) + (float)s * 1.7f;
+            float prevX = nx;
+            float prevY = ny;
+            for (int k = 1; k <= 5; k++) {
+                float a = a0 + (float)k * 0.35f;
+                float rr = 7.0f + (float)k * 2.0f;
+                float x = nx + std::cos(a) * rr;
+                float y = ny + std::sin(a) * rr;
+                if (k > 1) renderer_draw_line(prevX, prevY, x, y, 3.0f, 1.0f, 0.55f, 0.30f, 0.7f);
+                prevX = x;
+                prevY = y;
+            }
+        }
+        float healthFraction = (float)boss.health / (float)boss.maxHealth;
+        int cracks = (int)((1.0f - healthFraction) * 6.0f);
+        for (int i = 0; i < cracks; i++) {
+            float a = (float)i * 1.15f + 0.4f;
+            renderer_draw_rect(nx + std::cos(a) * 15.0f - 2.0f, ny + std::sin(a) * 15.0f - 2.0f,
+                               4.0f, 4.0f, 0.16f, 0.04f, 0.04f, 0.9f);
+        }
+        if (boss.hitFlashTimer > 0.0f) {
+            renderer_draw_circle(nx, ny, 22.0f, 1.0f, 1.0f, 1.0f, 0.55f);
+        }
+    } else {
+        // Shuttered lens with a dim red pilot light behind the iris.
+        renderer_draw_circle(nx, ny, 8.0f, 1.0f, 0.28f, 0.12f, 0.20f + 0.18f * pulse);
+        renderer_draw_circle(nx, ny, 4.0f, 1.0f, 0.85f, 0.35f, 0.40f + 0.35f * pulse);
+        // Iris shutter bars (the horizontal bars part as the pointer charges).
+        if (boss.beamCharge > 0.0f) {
+            float open = boss.beamCharge * 10.0f;
+            renderer_draw_rect(nx - 12.0f + open, ny - 2.0f, 24.0f - open * 2.0f, 4.0f,
+                               0.16f, 0.12f, 0.14f, 0.95f);
+        }
+        renderer_draw_rect(nx - 2.0f, ny - 12.0f, 4.0f, 7.0f, 0.16f, 0.12f, 0.14f, 0.95f);
+        renderer_draw_rect(nx - 2.0f, ny + 5.0f, 4.0f, 7.0f, 0.16f, 0.12f, 0.14f, 0.95f);
+        if (boss.hitFlashTimer > 0.0f) {
+            renderer_draw_rect(hx - 58.0f, headTop, 116.0f, 84.0f, 1.0f, 0.95f, 0.85f, 0.25f);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// THE SHEAR ARM rendering (a ceiling-bolted hydraulic arm with a cutter head)
+// ---------------------------------------------------------------------------
+
+// THE MORTAR POD rendering (a ceiling-rail hoist carrying a hanging grenade turret pod)
+static void draw_angler(const Boss& boss) {
+    const BossSpriteSet& sp = sprites();
+    bool exposing = (boss.state == BossState::AnglerLure);
+    float mx = boss.moveX;
+    float bodyY = boss.bodyCenterY + 4.0f;
+    float top = boss.cameraTopY + 22.0f;
+
+    // Ceiling gantry rail + trolley hoist.
+    draw_tiled_row(sp.gantryTile, sp.gantryTileWidth, top, boss.shaftWidth, 2.0f);
+    float trolleyY = top + (float)sp.gantryTileHeight * 2.0f - 8.0f;
+    draw_sprite_centered(sp.trolley, mx, trolleyY + (float)sp.trolleyHeight, 2.0f, false);
+    float mastTop = trolleyY + (float)sp.trolleyHeight * 2.0f - 2.0f;
+    float podTop = bodyY - 60.0f; // mortar pod 56x60 centred at (mx, bodyY)
+
+    // Vertical column mast dropping from the trolley to the swivel.
+    draw_link_run(sp.columnTile, sp.columnTileHeight, mx, mastTop, mx, podTop + 8.0f, 2.0f);
+    draw_sprite_centered(sp.joint, mx, podTop + 6.0f, 2.0f, false);
+    sprite_draw(sp.mortarPod, mx - (float)sp.mortarPodWidth, podTop, 2.0f, false);
+
+    float nx = boss.x;
+    float ny = boss.y;
+    float pulse = 0.5f + 0.5f * std::sin(boss.age * (exposing ? 9.0f : 4.0f));
+
+    // Heated muzzle glow under the mortar barrel.
+    if (!exposing) {
+        renderer_draw_circle(mx, bodyY + 48.0f, 6.0f + 2.0f * pulse, 1.0f, 0.66f, 0.28f, 0.35f + 0.25f * pulse);
+        renderer_draw_circle(mx, bodyY + 48.0f, 3.0f, 1.0f, 0.88f, 0.55f, 0.55f + 0.35f * pulse);
+    }
+
+    // ---- Core hatch (weak point when the shutter opens) ----
+    if (exposing) {
+        renderer_draw_circle(nx, ny, 44.0f + pulse * 5.0f, 1.0f, 0.55f, 0.22f, 0.14f + 0.07f * pulse);
+        renderer_draw_circle(nx, ny, 30.0f, 1.0f, 0.62f, 0.26f, 0.20f);
+        // Rotating shield petals around the hatch.
+        for (int k = 0; k < 10; k++) {
+            float a = (float)k * TAU_F / 10.0f + 0.1f * std::sin(boss.age * 2.0f);
+            float b1x = nx + std::cos(a - 0.17f) * 31.0f;
+            float b1y = ny + std::sin(a - 0.17f) * 31.0f;
+            float b2x = nx + std::cos(a + 0.17f) * 31.0f;
+            float b2y = ny + std::sin(a + 0.17f) * 31.0f;
+            float tipX = nx + std::cos(a) * 14.0f;
+            float tipY = ny + std::sin(a) * 14.0f;
+            renderer_draw_triangle(b1x, b1y, b2x, b2y, tipX, tipY, 0.80f, 0.86f, 0.97f, 1.0f);
+            float sx = 0.72f;
+            renderer_draw_triangle(nx + (b1x - nx) * sx, ny + (b1y - ny) * sx,
+                                   nx + (b2x - nx) * sx, ny + (b2y - ny) * sx,
+                                   nx + (tipX - nx) * sx, ny + (tipY - ny) * sx,
+                                   0.58f, 0.63f, 0.76f, 1.0f);
+        }
+        // Glowing hot core.
+        renderer_draw_circle(nx, ny, 14.0f, 0.55f, 0.16f, 0.05f, 1.0f);
+        renderer_draw_circle(nx, ny, 10.5f, 1.0f, 0.58f, 0.22f, 1.0f);
+        renderer_draw_circle(nx - 2.0f, ny - 2.0f, 6.0f, 1.0f, 0.92f, 0.65f, 0.95f);
+        renderer_draw_circle(nx - 4.0f, ny - 4.0f, 2.5f, 1.0f, 1.0f, 1.0f, 0.95f);
+        for (int s = 0; s < 2; s++) {
+            float a0 = boss.age * (s ? -2.2f : 2.6f) + (float)s * 1.7f;
+            float prevX = nx;
+            float prevY = ny;
+            for (int k = 1; k <= 5; k++) {
+                float a = a0 + (float)k * 0.35f;
+                float rr = 7.0f + (float)k * 2.0f;
+                float x = nx + std::cos(a) * rr;
+                float y = ny + std::sin(a) * rr;
+                if (k > 1) renderer_draw_line(prevX, prevY, x, y, 3.0f, 1.0f, 0.70f, 0.42f, 0.7f);
+                prevX = x;
+                prevY = y;
+            }
+        }
+        float healthFraction = (float)boss.health / (float)boss.maxHealth;
+        int cracks = (int)((1.0f - healthFraction) * 6.0f);
+        for (int i = 0; i < cracks; i++) {
+            float a = (float)i * 1.15f + 0.4f;
+            renderer_draw_rect(nx + std::cos(a) * 15.0f - 2.0f, ny + std::sin(a) * 15.0f - 2.0f,
+                               4.0f, 4.0f, 0.16f, 0.06f, 0.03f, 0.9f);
+        }
+        if (boss.hitFlashTimer > 0.0f) {
+            renderer_draw_circle(nx, ny, 22.0f, 1.0f, 1.0f, 1.0f, 0.55f);
+        }
+    } else {
+        renderer_draw_circle(nx, ny, 7.0f, 1.0f, 0.55f, 0.22f, 0.22f + 0.20f * pulse);
+        renderer_draw_circle(nx, ny, 3.5f, 1.0f, 0.95f, 0.55f, 0.45f + 0.35f * pulse);
+        if (boss.hitFlashTimer > 0.0f) {
+            renderer_draw_rect(mx - 56.0f, podTop, 112.0f, 120.0f, 1.0f, 0.95f, 0.85f, 0.25f);
+        }
+    }
+}
+
+// THE BORG CUBE rendering (a dark assimilation cube clamped to the ceiling gantry rail)
+static void draw_jelly(const Boss& boss) {
+    const BossSpriteSet& sp = sprites();
+    bool exposing = (boss.state == BossState::JellyExpose);
+    float mx = boss.moveX;
+    float bodyY = boss.bodyCenterY;
+    float cubeTop = bodyY - 52.0f; // borg cube 56x52 centred at (mx, bodyY)
+    float top = boss.cameraTopY + 22.0f;
+
+    // Ceiling gantry rail with two bogie clamps carrying the cube.
+    draw_tiled_row(sp.gantryTile, sp.gantryTileWidth, top, boss.shaftWidth, 2.0f);
+    float trolleyY = top + (float)sp.gantryTileHeight * 2.0f - 8.0f;
+    draw_sprite_centered(sp.trolley, mx - 32.0f, trolleyY + (float)sp.trolleyHeight, 2.0f, false);
+    draw_sprite_centered(sp.trolley, mx + 32.0f, trolleyY + (float)sp.trolleyHeight, 2.0f, false);
+    sprite_draw(sp.borgCube, mx - (float)sp.borgCubeWidth, cubeTop, 2.0f, false);
+
+    float nx = boss.x;
+    float ny = boss.y;
+    float pulse = 0.5f + 0.5f * std::sin(boss.age * (exposing ? 9.0f : 4.0f));
+
+    // Solder drips falling from the dangling cables under the cube.
+    for (int k = 0; k < 2; k++) {
+        float life = std::fmod(boss.age * 1.3f + (float)k * 0.43f, 1.0f);
+        float dx = mx + (k == 0 ? -14.0f : 14.0f);
+        renderer_draw_rect(dx - 2.0f, cubeTop + 102.0f + life * 30.0f, 4.0f, 4.0f,
+                           0.55f, 1.0f, 0.55f, 0.85f * (1.0f - life));
+    }
+
+    // ---- Core alcove (weak point when it opens) ----
+    if (exposing) {
+        renderer_draw_circle(nx, ny, 84.0f + pulse * 5.0f, 0.30f, 0.95f, 0.42f, 0.07f + 0.03f * pulse);
+        renderer_draw_circle(nx, ny, 40.0f + pulse * 3.0f, 0.38f, 0.98f, 0.48f, 0.15f + 0.05f * pulse);
+        renderer_draw_circle(nx, ny, 26.0f, 0.55f, 1.0f, 0.58f, 0.20f);
+        // Six charging spokes.
+        for (int k = 0; k < 6; k++) {
+            float a = boss.age * 2.6f + (float)k * TAU_F / 6.0f;
+            renderer_draw_line(nx + std::cos(a) * 14.0f, ny + std::sin(a) * 14.0f,
+                               nx + std::cos(a) * 26.0f, ny + std::sin(a) * 26.0f,
+                               3.0f, 0.55f, 1.0f, 0.58f, 0.85f);
+        }
+        // Reactor core.
+        renderer_draw_circle(nx, ny, 14.0f, 0.06f, 0.26f, 0.10f, 1.0f);
+        renderer_draw_circle(nx, ny, 11.5f, 0.42f, 1.0f, 0.52f, 1.0f);
+        renderer_draw_circle(nx - 2.0f, ny - 2.0f, 7.0f, 0.80f, 1.0f, 0.82f, 0.95f);
+        renderer_draw_circle(nx - 4.0f, ny - 4.0f, 3.0f, 1.0f, 1.0f, 1.0f, 0.95f);
+        for (int s = 0; s < 2; s++) {
+            float a0 = boss.age * (s ? -2.4f : 2.8f) + (float)s * 1.9f;
+            float prevX = nx;
+            float prevY = ny;
+            for (int k = 1; k <= 5; k++) {
+                float a = a0 + (float)k * 0.35f;
+                float rr = 7.0f + (float)k * 2.6f;
+                float x = nx + std::cos(a) * rr;
+                float y = ny + std::sin(a) * rr;
+                if (k > 1) renderer_draw_line(prevX, prevY, x, y, 3.0f, 0.55f, 1.0f, 0.60f, 0.7f);
+                prevX = x;
+                prevY = y;
+            }
+        }
+        float healthFraction = (float)boss.health / (float)boss.maxHealth;
+        int cracks = (int)((1.0f - healthFraction) * 6.0f);
+        for (int i = 0; i < cracks; i++) {
+            float a = (float)i * 1.15f + 0.3f;
+            renderer_draw_rect(nx + std::cos(a) * 30.0f - 2.0f, ny + std::sin(a) * 16.0f - 2.0f,
+                               4.0f, 4.0f, 0.06f, 0.22f, 0.08f, 0.9f);
+        }
+        if (boss.hitFlashTimer > 0.0f) {
+            renderer_draw_circle(nx, ny, 18.0f, 1.0f, 1.0f, 1.0f, 0.55f);
+        }
+    } else {
+        renderer_draw_circle(nx, ny, 9.0f, 0.42f, 1.0f, 0.52f, 0.24f + 0.20f * pulse);
+        renderer_draw_circle(nx, ny, 5.0f, 0.75f, 1.0f, 0.72f, 0.45f + 0.35f * pulse);
+        if (boss.hitFlashTimer > 0.0f) {
+            renderer_draw_rect(mx - 56.0f, cubeTop, 112.0f, 104.0f, 1.0f, 1.0f, 1.0f, 0.22f);
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Public draw entry points
 // ---------------------------------------------------------------------------
@@ -1350,6 +2061,9 @@ void boss_draw(const Boss& boss) {
         case BossType::Embosser: draw_embosser(boss); break;
         case BossType::InkHydra: draw_hydra(boss); break;
         case BossType::Shredder: draw_shredder(boss); break;
+        case BossType::VoidLeviathan: draw_leviathan(boss); break;
+        case BossType::VoidAngler: draw_angler(boss); break;
+        case BossType::NebulaJelly: draw_jelly(boss); break;
         default: break;
     }
 }
@@ -1366,6 +2080,16 @@ void boss_draw_shots(const Boss& boss) {
                                  s.radius * 0.42f, 1.0f, 1.0f, 1.0f, 0.85f);
             renderer_draw_circle(s.x - s.velocityX * 0.012f, s.y - s.velocityY * 0.012f,
                                  s.radius * 0.45f, s.r, s.g, s.b, 0.55f);
+        } else if (s.type == BossShotType::Grenade) {
+            float R = s.radius;
+            float blink = 0.5f + 0.5f * std::sin(boss.age * 16.0f);
+            renderer_draw_circle(s.x, s.y, R + 6.0f, s.r, s.g, s.b, 0.16f + 0.10f * blink);
+            renderer_draw_circle(s.x, s.y, R + 2.0f, 0.05f, 0.06f, 0.09f, 1.0f);
+            renderer_draw_circle(s.x, s.y, R, 0.34f, 0.37f, 0.46f, 1.0f);
+            renderer_draw_circle(s.x, s.y, R * 0.72f, s.r, s.g, s.b, 1.0f);
+            renderer_draw_circle(s.x, s.y, R * 0.36f, 0.10f, 0.10f, 0.14f, 1.0f);
+            renderer_draw_circle(s.x - R * 0.4f, s.y - R * 0.4f, R * 0.22f, 1.0f, 1.0f, 1.0f, 0.8f);
+            renderer_draw_circle(s.x, s.y - R - 3.0f, 2.0f + 1.5f * blink, 1.0f, 0.85f, 0.40f, 0.5f + 0.5f * blink);
         } else {
             float R = s.radius;
             for (int k = 0; k < 6; k++) {

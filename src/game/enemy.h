@@ -15,6 +15,7 @@ enum class EnemyType : int {
     Flyer,   // patrols back and forth in the air on a vertical bob
     Turret,  // stationary, periodically fires bullets at the player
     Centipede, // multi-section flying mech: chain of separately destructible parts
+    Humanoid,  // dropship-delivered person: friendly settler or hostile void trooper
 };
 
 struct Enemy {
@@ -33,6 +34,12 @@ struct Enemy {
 
     bool isBeingPrinted;  // true while hanging at the printer, being revealed row by row
     float printProgress;  // 0..1, how much of the sprite has been revealed so far
+
+    bool friendly;        // humanoid: true = harmless settler, false = hostile trooper
+    bool cyborg;          // humanoid: true = solder cyborg dropped by the Borg cube (green-lit recolor)
+    float facingX;        // humanoid: +1 facing right, -1 facing left (run/wave frames)
+    int patrolDir;        // humanoid settler: +1/-1 direction of the next stroll
+    float idleTimer;      // humanoid settler: time left waving or strolling
 
     // Centipede only: segment 0 is the head; followers chase the segment ahead.
     int segmentCount;
@@ -61,6 +68,13 @@ void enemy_system_spawn_flyer(EnemySystem& system, float x, float y, float patro
 void enemy_system_spawn_turret(EnemySystem& system, float x, float y, int health = 30);
 void enemy_system_spawn_centipede(EnemySystem& system, float x, float y, float patrolMinX,
                                    float patrolMaxX, int segmentHealth = 20, int segments = 7);
+
+// Dropship-delivered person, not printed: starts active immediately and drops
+// under gravity onto the platform beneath it. Friendly settlers are harmless
+// and cannot be hurt; hostile troopers walk their patrol and fire at the player.
+void enemy_system_spawn_humanoid(EnemySystem& system, float x, float y, bool friendly,
+                                  float patrolMinX, float patrolMaxX, int health = 40,
+                                  bool cyborg = false);
 
 // Returns the most recently spawned enemy (the one just created by one of
 // the spawn functions above), or nullptr if none. Lets the printer finish
@@ -97,3 +111,9 @@ bool enemy_system_overlaps_box(const Enemy& enemy, float x, float y, float width
 bool enemy_system_stomp(EnemySystem& system, float px, float py, float pw, float ph,
                         float prevBottomY, int damage, ExplosionSystem& explosions,
                         float* outHitX, float* outHitY);
+
+// Foe destruction notifications queued for the caller (used to roll pickup drops
+// from defeated machines). "big" marks a centipede head / whole-machine kill.
+// Pop returns false once the queue is empty.
+void enemy_system_clear_drop_events();
+bool enemy_system_pop_drop_event(float* outX, float* outY, bool* outBig);

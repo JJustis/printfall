@@ -5,6 +5,9 @@ g++ -std=c++17 -Wall -Wextra \
     src/game/main.cpp \
     src/game/renderer.cpp \
     src/game/starfield.cpp \
+    src/game/pickup.cpp \
+    src/game/dropship.cpp \
+    src/game/dropship_sprites.cpp \
     src/game/intro.cpp \
     src/game/player.cpp \
     src/game/sprite.cpp \
@@ -13,6 +16,8 @@ g++ -std=c++17 -Wall -Wextra \
     src/game/effects.cpp \
     src/game/enemy.cpp \
     src/game/boss.cpp \
+    src/game/boss_sprites.cpp \
+    src/game/ending.cpp \
     src/game/upgrade_sprites.cpp \
     src/game/enemy_sprites.cpp \
     src/game/grenade.cpp \

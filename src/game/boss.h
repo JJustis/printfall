@@ -3,23 +3,37 @@
 #include "bullet.h"
 #include "effects.h"
 
-// Four bosses, one per level, each with its own attack cycle and weak point.
-//   THE PRINTER  - the corrupted print head: core opens in timed windows at the top.
-//   THE EMBOSSER - a hydraulic stamping press: tracks the player, slams down,
-//                  then exposes its red-hot die plate while it cools.
-//   INK HYDRA    - three swinging nozzle pods spray ink volleys; after the
-//                  barrage they vent steam and expose the glowing ink heart.
-//   THE SHREDDER - a twin saw-blade carriage: fires spinning blades and cutting
-//                  beams, then overheats and exposes its motor core.
-static const int BOSS_COUNT = 4;
+// Seven bosses, one per level, each with its own attack cycle and weak point.
+//   THE PRINTER     - the corrupted print head: core opens in timed windows at the top.
+//   THE EMBOSSER    - a hydraulic stamping press: tracks the player, slams down,
+//                     then exposes its red-hot die plate while it cools.
+//   INK HYDRA       - three swinging nozzle pods spray ink volleys; after the
+//                     barrage they vent steam and expose the glowing ink heart.
+//   THE SHREDDER    - a twin saw-blade carriage: fires spinning blades and cutting
+//                     beams, then overheats and exposes its motor core.
+//   THE LASER POINTER - a print-head carriage (the same head that lays down the
+//                     platforms) riding a gantry rail: a red laser pointer sight
+//                     chases the player and fires; the lens iris opens to expose
+//                     its white-hot laser core.
+//   THE MORTAR POD  - a hanging grenade-launcher turret pod on a ceiling-rail
+//                     trolley: it lobs arcing mortar shells at the player, then
+//                     its hatch opens to expose the glowing pod core.
+//   THE BORG CUBE   - a dark assimilation cube clamped to the printer's ceiling
+//                     gantry: it drops solder cyborgs from its underside at a
+//                     steady pace, then its core alcove opens to expose the
+//                     reactor inside.
+static const int BOSS_COUNT = 7;
 static const int MAX_BOSS_SHOTS = 56;
-static const int MAX_BOSS_HAZARDS = 4;
+static const int MAX_BOSS_HAZARDS = 8;
 
 enum class BossType : int {
     PrinterCore = 0,
     Embosser,
     InkHydra,
     Shredder,
+    VoidLeviathan,
+    VoidAngler,
+    NebulaJelly,
     Count,
 };
 
@@ -36,11 +50,19 @@ enum class BossState : int {
     HydraVent,
     ShredderSweep,
     ShredderOverheat,
+    LeviathanHunt,
+    LeviathanExpose,
+    AnglerHunt,
+    AnglerBite,
+    AnglerLure,
+    JellyDrift,
+    JellyExpose,
 };
 
 enum class BossShotType : int {
     InkOrb,
     SawBlade,
+    Grenade,
 };
 
 struct BossShot {
@@ -110,6 +132,10 @@ struct Boss {
     float headX[3], headY[3];
     float headRecoil[3];
 
+    // The Borg cube's pending solder-cyborg drop (consumed by the game loop).
+    bool dropPending;
+    float dropX, dropY;
+
     // The Shredder's carriage, blades and cutting beams.
     float bladeX[2], bladeY[2];
     float bladeRadius;
@@ -157,7 +183,7 @@ bool boss_shot_hits_player(Boss& boss, float px, float py, float pw, float ph,
 void boss_clear_attacks(Boss& boss);
 void boss_spawn_death_explosions(const Boss& boss, ExplosionSystem& explosions);
 
-// Draws the body of THE EMBOSSER / INK HYDRA / THE SHREDDER and any boss
-// projectiles. THE PRINTER is drawn by the printer sprites in main.cpp.
+// Draws the body of every boss except THE PRINTER (which main.cpp builds from
+// the printer sprites) and any boss projectiles.
 void boss_draw(const Boss& boss);
 void boss_draw_shots(const Boss& boss);
