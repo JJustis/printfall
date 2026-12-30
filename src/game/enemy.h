@@ -24,6 +24,7 @@ struct Enemy {
     float width, height;
     float velocityX, velocityY;
     bool onGround; // walker/turret: resting on a platform
+    float groundConveyorX; // tractor belt speed under the enemy (px/s), 0 = none
     int health;
     bool active;
     float hitFlashTimer; // brief white flash when hit

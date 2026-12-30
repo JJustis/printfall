@@ -60,30 +60,63 @@ static void begin_pending_platform(Printer& printer, float shaftWidth, int level
     // hazard/special platforms at higher levels.
     int extraHazard = (level - 1) * 5;
     if (extraHazard > 30) extraHazard = 30;
-    int normalWeight = 55 - extraHazard;
-    if (normalWeight < 25) normalWeight = 25;
-    int bouncyWeight = 13;
-    int breakableWeight = 12;
-    int movingWeight = 10;
-    int spikesWeight = 5 + extraHazard / 2;
+    int normalWeight = 30 - extraHazard;
+    if (normalWeight < 16) normalWeight = 16;
+    int bouncyWeight = 11;
+    int breakableWeight = 10;
+    int movingWeight = 9;
+    int tractorWeight = 9;
+    int iceWeight = 9;
+    int boostWeight = 8;
+    int balanceWeight = 7;
+    int spikesWeight = 4 + extraHazard / 2;
 
+    if (getenv("PRINTFALL_TEST_PLATFORMS")) {
+        static int testCycle = 0;
+        int pick = testCycle++ % 5;
+        if (pick == 0) {
+            platform.type = PlatformType::Tractor;
+            platform.tractorSpeed = 110.0f;
+        } else if (pick == 1) {
+            platform.type = PlatformType::Ice;
+        } else if (pick == 2) {
+            platform.type = PlatformType::Boost;
+        } else if (pick == 3) {
+            platform.type = PlatformType::Balance;
+        } else {
+            platform.type = PlatformType::Normal;
+        }
+    } else {
     int roll = rand() % 100;
-    if (roll < normalWeight) {
+    int acc = normalWeight;
+    if (roll < acc) {
         platform.type = PlatformType::Normal;
-    } else if (roll < normalWeight + bouncyWeight) {
+    } else if (roll < (acc += bouncyWeight)) {
         platform.type = PlatformType::Bouncy;
-    } else if (roll < normalWeight + bouncyWeight + breakableWeight) {
+    } else if (roll < (acc += breakableWeight)) {
         platform.type = PlatformType::Breakable;
-    } else if (roll < normalWeight + bouncyWeight + breakableWeight + movingWeight) {
+    } else if (roll < (acc += movingWeight)) {
         platform.type = PlatformType::Moving;
         platform.moveMinX = 0.0f;
         platform.moveMaxX = shaftWidth;
         platform.moveVelocityX = 80.0f + (float)(level - 1) * 15.0f;
-    } else if (roll < normalWeight + bouncyWeight + breakableWeight + movingWeight + spikesWeight) {
+    } else if (roll < (acc += tractorWeight)) {
+        platform.type = PlatformType::Tractor;
+        float speed = 85.0f + (float)(level - 1) * 12.0f;
+        if (speed > 170.0f) speed = 170.0f;
+        platform.tractorSpeed = (rand() % 2 == 0) ? speed : -speed;
+    } else if (roll < (acc += iceWeight)) {
+        platform.type = PlatformType::Ice;
+    } else if (roll < (acc += boostWeight)) {
+        platform.type = PlatformType::Boost;
+    } else if (roll < (acc += balanceWeight)) {
+        platform.type = PlatformType::Balance;
+    } else if (roll < (acc += spikesWeight)) {
         platform.type = PlatformType::Spikes;
     } else {
         platform.type = PlatformType::Popup;
         platform.popTimer = 0.0f;
+    }
     }
 
     printer.pendingPlatform = platform;

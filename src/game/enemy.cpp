@@ -221,6 +221,7 @@ static void apply_gravity_and_platform_collision(Enemy& enemy, const Platform* p
 
     enemy.y += enemy.velocityY * deltaTime;
     enemy.onGround = false;
+    enemy.groundConveyorX = 0.0f;
 
     for (int i = 0; i < platformCount; i++) {
         const Platform& plat = platforms[i];
@@ -233,6 +234,9 @@ static void apply_gravity_and_platform_collision(Enemy& enemy, const Platform* p
             enemy.y = plat.y - enemy.height;
             enemy.velocityY = 0.0f;
             enemy.onGround = true;
+            if (plat.type == PlatformType::Tractor) {
+                enemy.groundConveyorX = plat.tractorSpeed;
+            }
         } else if (enemy.velocityY < 0.0f) {
             enemy.y = plat.y + plat.height;
             enemy.velocityY = 0.0f;
@@ -243,7 +247,7 @@ static void apply_gravity_and_platform_collision(Enemy& enemy, const Platform* p
 static void update_walker(Enemy& enemy, const Platform* platforms, int platformCount, float deltaTime) {
     apply_gravity_and_platform_collision(enemy, platforms, platformCount, deltaTime);
 
-    enemy.x += enemy.velocityX * deltaTime;
+    enemy.x += (enemy.velocityX + enemy.groundConveyorX) * deltaTime;
 
     if (enemy.x < enemy.patrolMinX) {
         enemy.x = enemy.patrolMinX;
@@ -272,6 +276,8 @@ static void update_flyer(Enemy& enemy, float deltaTime) {
 static void update_turret(Enemy& enemy, BulletSystem& enemyBullets, const Platform* platforms, int platformCount,
                            float deltaTime, float playerX, float playerY) {
     apply_gravity_and_platform_collision(enemy, platforms, platformCount, deltaTime);
+
+    enemy.x += enemy.groundConveyorX * deltaTime;
 
     enemy.fireTimer -= deltaTime;
     if (enemy.fireTimer <= 0.0f) {
@@ -302,6 +308,13 @@ static void update_humanoid(Enemy& enemy, BulletSystem& enemyBullets, const Plat
     if (maxX < minX) {
         float mid = (enemy.patrolMinX + enemy.patrolMaxX) * 0.5f - enemy.width * 0.5f;
         minX = maxX = mid;
+    }
+
+    // Tractor belts drag enemies standing on them along (patrol bounds clamp).
+    if (enemy.groundConveyorX != 0.0f) {
+        enemy.x += enemy.groundConveyorX * deltaTime;
+        if (enemy.x < minX) enemy.x = minX;
+        else if (enemy.x > maxX) enemy.x = maxX;
     }
 
     if (enemy.friendly) {

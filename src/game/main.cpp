@@ -1038,6 +1038,118 @@ int main() {
                         tile_draw_platform(tileTexture, plat.x, plat.y, plat.width, plat.height, TILE_SCALE);
                         renderer_draw_rect(plat.x, plat.y, plat.width, 4.0f, 0.3f, 0.6f, 0.9f);
                         break;
+                    case PlatformType::Tractor: {
+                        tile_draw_platform(tileTexture, plat.x, plat.y, plat.width, plat.height, TILE_SCALE);
+                        // Roller belt along the top surface.
+                        renderer_draw_rect(plat.x, plat.y, plat.width, 6.0f, 0.09f, 0.10f, 0.13f, 0.95f);
+                        renderer_draw_rect(plat.x, plat.y + 6.0f, plat.width, 1.0f, 0.35f, 0.38f, 0.45f, 0.9f);
+                        // Tread dashes crawling in the belt's direction.
+                        float dir = plat.tractorSpeed >= 0.0f ? 1.0f : -1.0f;
+                        float spacing = 24.0f;
+                        float off = std::fmod(elapsedTime * std::fabs(plat.tractorSpeed), spacing);
+                        if (off < 0.0f) off += spacing;
+                        for (float bx = plat.x - spacing; bx < plat.x + plat.width + spacing; bx += spacing) {
+                            float dx0 = bx + (dir > 0.0f ? off : (spacing - off));
+                            if (dx0 < plat.x || dx0 + 12.0f > plat.x + plat.width) continue;
+                            renderer_draw_rect(dx0, plat.y + 1.0f, 12.0f, 4.0f, 1.0f, 0.72f, 0.16f, 0.95f);
+                            renderer_draw_rect(dir > 0.0f ? dx0 + 8.0f : dx0, plat.y + 2.0f, 4.0f, 2.0f,
+                                               1.0f, 0.96f, 0.62f, 1.0f);
+                        }
+                        // Arrow showing which way the belt pulls.
+                        float arrowY = plat.y + 3.0f;
+                        if (dir > 0.0f) {
+                            renderer_draw_triangle(plat.x + plat.width - 15.0f, arrowY - 5.0f,
+                                                   plat.x + plat.width - 15.0f, arrowY + 5.0f,
+                                                   plat.x + plat.width - 7.0f, arrowY,
+                                                   1.0f, 0.86f, 0.35f, 0.95f);
+                        } else {
+                            renderer_draw_triangle(plat.x + 15.0f, arrowY - 5.0f,
+                                                   plat.x + 15.0f, arrowY + 5.0f,
+                                                   plat.x + 7.0f, arrowY,
+                                                   1.0f, 0.86f, 0.35f, 0.95f);
+                        }
+                        break;
+                    }
+                    case PlatformType::Ice: {
+                        tile_draw_platform(tileTexture, plat.x, plat.y, plat.width, plat.height, TILE_SCALE);
+                        // Frosted sheen over the scaffold and a glossy ice cap on top.
+                        renderer_draw_rect(plat.x, plat.y, plat.width, scaffoldHeight, 0.55f, 0.82f, 1.0f, 0.16f);
+                        renderer_draw_rect(plat.x, plat.y, plat.width, 5.0f, 0.62f, 0.86f, 1.0f, 0.88f);
+                        renderer_draw_rect(plat.x, plat.y, plat.width, 1.5f, 0.92f, 0.98f, 1.0f, 0.9f);
+                        // Twinkling glints sliding along the cap.
+                        for (float gx = plat.x + 8.0f; gx < plat.x + plat.width - 12.0f; gx += 46.0f) {
+                            float tw = 0.5f + 0.5f * std::sin(elapsedTime * 3.4f + gx * 0.11f);
+                            renderer_draw_rect(gx, plat.y + 2.0f, 10.0f, 1.5f, 1.0f, 1.0f, 1.0f, 0.35f + 0.55f * tw);
+                        }
+                        // Icicles hanging from the underside.
+                        float shimmer = 0.5f + 0.5f * std::sin(elapsedTime * 2.6f + plat.x * 0.05f);
+                        for (float ix = plat.x + 5.0f; ix < plat.x + plat.width - 5.0f; ix += 22.0f) {
+                            float len = 5.0f + 5.0f * std::fabs(std::sin(ix * 0.37f + plat.x * 0.02f));
+                            float baseY = plat.y + scaffoldHeight - 2.0f;
+                            renderer_draw_triangle(ix, baseY, ix + 7.0f, baseY, ix + 3.5f, baseY + len,
+                                                   0.70f, 0.90f, 1.0f, 0.72f + 0.22f * shimmer);
+                        }
+                        break;
+                    }
+                    case PlatformType::Boost: {
+                        tile_draw_platform(tileTexture, plat.x, plat.y, plat.width, plat.height, TILE_SCALE);
+                        float pulse = 0.5f + 0.5f * std::sin(elapsedTime * 7.0f + plat.x * 0.05f);
+                        // Faint mint glow rising off the pad.
+                        renderer_draw_rect(plat.x, plat.y - 12.0f, plat.width, 14.0f,
+                                           0.25f, 1.0f, 0.72f, 0.06f + 0.08f * pulse);
+                        // Energised cap.
+                        renderer_draw_rect(plat.x, plat.y, plat.width, 6.0f, 0.08f, 0.22f, 0.18f, 0.95f);
+                        renderer_draw_rect(plat.x, plat.y, plat.width, 5.0f, 0.22f, 0.95f, 0.72f, 0.80f + 0.18f * pulse);
+                        renderer_draw_rect(plat.x, plat.y, plat.width, 1.5f, 0.78f, 1.0f, 0.92f, 0.95f);
+                        // Chevrons racing outward from the centre toward both ends:
+                        // the pad boosts your run in whichever direction you move.
+                        float centerX = plat.x + plat.width * 0.5f;
+                        float spacing = 22.0f;
+                        float off = std::fmod(elapsedTime * 90.0f, spacing);
+                        if (off < 0.0f) off += spacing;
+                        for (float sgn = -1.0f; sgn <= 1.0f; sgn += 2.0f) {
+                            for (float baseX = centerX; baseX < plat.x + plat.width - 4.0f; baseX += spacing) {
+                                float cx = baseX + off;
+                                if (sgn < 0.0f) cx = 2.0f * centerX - cx;
+                                if (cx < plat.x + 3.0f || cx > plat.x + plat.width - 9.0f) continue;
+                                // Small triangular arrow pointing away from the centre.
+                                float tipX = cx + sgn * 6.0f;
+                                renderer_draw_triangle(cx, plat.y - 3.0f, cx, plat.y + 9.0f, tipX, plat.y + 3.0f,
+                                                       0.60f, 1.0f, 0.84f, 0.90f);
+                            }
+                        }
+                        break;
+                    }
+                    case PlatformType::Balance: {
+                        float cx = plat.x + plat.width * 0.5f;
+                        float halfW = plat.width * 0.5f;
+                        // Central pivot pedestal and gusset under the plank.
+                        renderer_draw_rect(cx - 5.0f, plat.y + 6.0f, 10.0f, 30.0f, 0.16f, 0.18f, 0.24f, 1.0f);
+                        renderer_draw_triangle(cx - 20.0f, plat.y + 38.0f, cx + 20.0f, plat.y + 38.0f,
+                                               cx, plat.y + 8.0f, 0.21f, 0.24f, 0.31f, 1.0f);
+                        renderer_draw_rect(cx - 20.0f, plat.y + 38.0f, 40.0f, 4.0f, 0.30f, 0.33f, 0.42f, 1.0f);
+                        // Tilted plank drawn in 4px columns so it visibly rocks
+                        // around the pivot as the player's weight shifts.
+                        for (float sx = plat.x; sx < plat.x + plat.width; sx += 4.0f) {
+                            float u = ((sx + 2.0f) - cx) / halfW;
+                            if (u < -1.0f) u = -1.0f;
+                            if (u > 1.0f) u = 1.0f;
+                            float y = plat.y + plat.tilt * BALANCE_MAX_DROP * u;
+                            float w = plat.x + plat.width - sx;
+                            if (w > 4.0f) w = 4.0f;
+                            renderer_draw_rect(sx, y, w, 8.0f, 0.30f, 0.33f, 0.42f, 1.0f);
+                            renderer_draw_rect(sx, y, w, 2.0f, 0.80f, 0.74f, 0.44f, 1.0f);
+                            renderer_draw_rect(sx, y + 8.0f, w, 2.0f, 0.13f, 0.14f, 0.19f, 1.0f);
+                            int rel = (int)(sx - plat.x);
+                            if (rel % 24 < 4) {
+                                renderer_draw_rect(sx + 1.0f, y + 3.0f, 2.0f, 2.0f, 0.94f, 0.88f, 0.60f, 1.0f);
+                            }
+                        }
+                        // Pivot bolt on top of the plank.
+                        renderer_draw_circle(cx, plat.y + 2.0f, 4.0f, 0.82f, 0.72f, 0.36f, 1.0f);
+                        renderer_draw_circle(cx, plat.y + 2.0f, 2.0f, 1.0f, 0.92f, 0.60f, 1.0f);
+                        break;
+                    }
                     case PlatformType::Breakable: {
                         if (plat.breakTimer >= 0.0f) {
                             // Fuse burning: the platform visibly cracks, crumbles and sheds

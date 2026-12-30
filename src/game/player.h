@@ -18,6 +18,8 @@ struct Player {
     bool isWallSliding;
     bool hasDoubleJumpAvailable;
     bool tookHazardDamageThisFrame; // set when standing on/touching a damaging platform
+    bool groundIsIce;     // standing on an icy platform (slippery movement)
+    float groundSpeedMult; // run-speed multiplier from the platform underfoot (1 normally)
 
     bool isRolling;
     float rollTimer;      // counts down while rolling
@@ -34,6 +36,10 @@ enum class PlatformType {
     Moving,     // slides back and forth horizontally, carries the player
     Popup,      // retractable: pushes into its slot, then pops back out
     Spikes,     // solid-ish but damages the player on contact
+    Tractor,    // belt that drags the player and foes along in one direction
+    Ice,        // slick platform: low friction, slippery footing
+    Boost,      // speed pad: standing on it boosts running speed and acceleration
+    Balance,    // seesaw plank: tips toward the side the player stands on and slides them off
 };
 
 // Pop-in / pop-out (retractable) platform timing. A popup platform starts
@@ -54,6 +60,12 @@ struct Platform {
     // Moving platforms.
     float moveMinX = 0.0f, moveMaxX = 0.0f;
     float moveVelocityX = 0.0f;
+
+    // Tractor (conveyor) platforms: constant push in px/s (+right, -left).
+    float tractorSpeed = 0.0f;
+
+    // Balance (seesaw) platforms: -1 = fully tipped left, +1 = fully tipped right.
+    float tilt = 0.0f;
 
     // Breakable platforms.
     float breakTimer = -1.0f;   // -1 = not yet triggered, counts down once stepped on
@@ -105,6 +117,11 @@ struct Platform {
 static const float BREAKABLE_FUSE_TIME = 0.4f;   // seconds standing on it before it breaks
 static const float BREAKABLE_RESPAWN_TIME = 3.0f; // seconds broken before it reappears
 static const float BOUNCE_VELOCITY_Y = -850.0f; // pixels per second, stronger than a normal jump
+static const float BOOST_SPEED_MULT = 1.65f;    // speed pads multiply max run speed and acceleration
+static const float BALANCE_TILT_SPEED = 1.5f;    // per second, tilt toward the weighted side
+static const float BALANCE_RETURN_SPEED = 2.4f;  // per second, level out when unloaded
+static const float BALANCE_SLIDE_SPEED = 190.0f; // px/s downhill slide at full tip
+static const float BALANCE_MAX_DROP = 8.0f;      // visual drop of the low end when fully tipped
 
 static const float ROLL_DURATION = 0.25f;   // seconds
 static const float ROLL_SPEED = 600.0f;     // pixels per second, overrides normal move speed

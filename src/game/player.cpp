@@ -6,6 +6,9 @@ static const float MAX_MOVE_SPEED = 300.0f;    // pixels per second
 static const float ACCELERATION = 2200.0f;     // pixels per second^2
 static const float FRICTION = 2600.0f;         // pixels per second^2 (ground, no input)
 static const float AIR_FRICTION = 900.0f;      // pixels per second^2 (air, no input)
+static const float ICE_ACCELERATION = 750.0f;  // pixels per second^2 (slick footing)
+static const float ICE_FRICTION = 170.0f;      // pixels per second^2 (ice, no input)
+static const float SPEED_SHED = 1500.0f;       // pixels per second^2, bleed off boost speed after leaving a pad
 
 static const float GRAVITY = 1400.0f;          // pixels per second^2
 static const float JUMP_VELOCITY = -550.0f;    // pixels per second (negative = up)
@@ -41,6 +44,8 @@ Player player_create(float x, float y) {
     player.rollTimer = 0.0f;
     player.isInvulnerable = false;
     player.isLedgeGrabbing = false;
+    player.groundIsIce = false;
+    player.groundSpeedMult = 1.0f;
     player.ledgeGrabX = 0.0f;
     player.ledgeGrabY = 0.0f;
     return player;
@@ -172,12 +177,25 @@ static void apply_horizontal_movement(Player& player, const InputState& input, f
     if (input.moveLeft) inputDirection -= 1.0f;
     if (input.moveRight) inputDirection += 1.0f;
 
+    float mult = player.groundSpeedMult > 0.0f ? player.groundSpeedMult : 1.0f;
+    float acceleration = ((player.onGround && player.groundIsIce) ? ICE_ACCELERATION : ACCELERATION) * mult;
     if (inputDirection != 0.0f) {
-        player.velocityX += inputDirection * ACCELERATION * deltaTime;
-        if (player.velocityX > MAX_MOVE_SPEED) player.velocityX = MAX_MOVE_SPEED;
-        if (player.velocityX < -MAX_MOVE_SPEED) player.velocityX = -MAX_MOVE_SPEED;
+        float maxSpeed = MAX_MOVE_SPEED * mult;
+        // Above the cap (e.g. just ran off a speed pad) bleed speed off quickly
+        // instead of snapping back to the normal run speed.
+        if (player.velocityX > maxSpeed) {
+            player.velocityX -= SPEED_SHED * deltaTime;
+            if (player.velocityX < maxSpeed) player.velocityX = maxSpeed;
+        } else if (player.velocityX < -maxSpeed) {
+            player.velocityX += SPEED_SHED * deltaTime;
+            if (player.velocityX > -maxSpeed) player.velocityX = -maxSpeed;
+        } else {
+            player.velocityX += inputDirection * acceleration * deltaTime;
+            if (player.velocityX > maxSpeed) player.velocityX = maxSpeed;
+            if (player.velocityX < -maxSpeed) player.velocityX = -maxSpeed;
+        }
     } else {
-        float friction = player.onGround ? FRICTION : AIR_FRICTION;
+        float friction = player.onGround ? (player.groundIsIce ? ICE_FRICTION : FRICTION) : AIR_FRICTION;
         float decelerate = friction * deltaTime;
         if (std::fabs(player.velocityX) <= decelerate) {
             player.velocityX = 0.0f;
@@ -185,6 +203,54 @@ static void apply_horizontal_movement(Player& player, const InputState& input, f
             player.velocityX -= decelerate * (player.velocityX > 0.0f ? 1.0f : -1.0f);
         }
     }
+}
+
+// Balance platforms tip toward whichever side the player stands on and level
+// out again when unloaded. Returns the plank currently underfoot, or nullptr.
+static Platform* update_balance_platforms(const Player& player, Platform* platforms, int platformCount,
+                                           float deltaTime) {
+    Platform* under = nullptr;
+    float feetY = player.y + player.height;
+    float centerX = player.x + player.width * 0.5f;
+    for (int i = 0; i < platformCount; i++) {
+        Platform& plat = platforms[i];
+        if (plat.type != PlatformType::Balance || !plat.isSolid()) continue;
+        bool standing = player.onGround &&
+                        feetY >= plat.y - 3.0f && feetY <= plat.y + 6.0f &&
+                        centerX >= plat.x && centerX <= plat.x + plat.width;
+        if (standing) {
+            under = &plat;
+            float halfW = plat.width * 0.5f;
+            float u = (centerX - (plat.x + halfW)) / halfW;
+            if (u > 1.0f) u = 1.0f;
+            if (u < -1.0f) u = -1.0f;
+            // Dead zone near the middle so the plank can be balanced.
+            float target = (std::fabs(u) > 0.08f) ? u : 0.0f;
+            float rate = BALANCE_TILT_SPEED;
+            if (target == 0.0f) rate = BALANCE_RETURN_SPEED;
+            float delta = target - plat.tilt;
+            float step = rate * deltaTime;
+            if (std::fabs(delta) <= step) plat.tilt = target;
+            else plat.tilt += (delta > 0.0f ? step : -step);
+        } else {
+            float step = BALANCE_RETURN_SPEED * deltaTime;
+            if (std::fabs(plat.tilt) <= step) plat.tilt = 0.0f;
+            else plat.tilt -= (plat.tilt > 0.0f ? step : -step);
+        }
+    }
+    return under;
+}
+
+// Speed of a tractor belt currently under the player's feet, or 0.
+static float tractor_speed_under_player(const Player& player, const Platform* platforms, int platformCount) {
+    float feetY = player.y + player.height;
+    for (int i = 0; i < platformCount; i++) {
+        const Platform& plat = platforms[i];
+        if (plat.type != PlatformType::Tractor || !plat.isSolid()) continue;
+        if (player.x + player.width <= plat.x || player.x >= plat.x + plat.width) continue;
+        if (std::fabs(feetY - plat.y) <= 3.0f) return plat.tractorSpeed;
+    }
+    return 0.0f;
 }
 
 void platform_system_update(Platform* platforms, int platformCount, float deltaTime) {
@@ -229,6 +295,9 @@ void platform_system_update(Platform* platforms, int platformCount, float deltaT
 void player_update(Player& player, const InputState& input,
                     Platform* platforms, int platformCount, float deltaTime,
                     float screenWidth) {
+    // See-saw planks tip under the player's weight and level out otherwise.
+    Platform* balance = update_balance_platforms(player, platforms, platformCount, deltaTime);
+
     // Ledge grab: while hanging, suspend normal physics until the player
     // climbs up (jump) or lets go (moving away from the wall).
     if (player.isLedgeGrabbing) {
@@ -341,6 +410,20 @@ void player_update(Player& player, const InputState& input,
         player.velocityY = MAX_FALL_SPEED;
     }
 
+    // Tractor belts drag whoever stands on them along before the player's own
+    // motion is resolved, so walking with or against the belt still works.
+    if (player.onGround) {
+        float beltSpeed = tractor_speed_under_player(player, platforms, platformCount);
+        if (beltSpeed != 0.0f) player.x += beltSpeed * deltaTime;
+        // Once a balance plank is tipped past its balance point, the slope
+        // drags the player down toward the low end.
+        if (balance && std::fabs(balance->tilt) > 0.30f) {
+            float tip = std::fabs(balance->tilt);
+            float over = (tip - 0.30f) / 0.70f;
+            player.x += balance->tilt * BALANCE_SLIDE_SPEED * over * deltaTime;
+        }
+    }
+
     // Move and resolve one axis at a time to keep collision simple and stable.
     player.x += player.velocityX * deltaTime;
 
@@ -369,8 +452,12 @@ void player_update(Player& player, const InputState& input,
             // Ride along with the moving platform's horizontal motion.
             player.x += landedPlatform->moveVelocityX * deltaTime;
         }
+        player.groundIsIce = (landedPlatform->type == PlatformType::Ice);
+        player.groundSpeedMult = (landedPlatform->type == PlatformType::Boost) ? BOOST_SPEED_MULT : 1.0f;
     } else {
         player.onGround = false;
+        player.groundIsIce = false;
+        player.groundSpeedMult = 1.0f;
         player.timeSinceGrounded += deltaTime;
     }
 
