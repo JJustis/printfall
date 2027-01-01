@@ -5,6 +5,7 @@
 #include "checkpoint.h"
 #include "checkpoint_sprites.h"
 #include "bullet.h"
+#include "bullet_sprites.h"
 #include "effects.h"
 #include "enemy.h"
 #include "enemy_sprites.h"
@@ -22,7 +23,9 @@
 #include "pickup.h"
 #include "dropship.h"
 #include "dropship_sprites.h"
+#include "audio.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -70,6 +73,18 @@ static float pf_rand01(unsigned int& state) {
 static const float GRENADE_THROW_SPEED = 500.0f;
 static const int GRENADE_DAMAGE = 40;
 static const float GRENADE_SIZE = 10.0f;
+
+// New weapon-style upgrades.
+static const float GRENADE_VOLLEY_ANGLE = 0.17f; // fan half-angle between the three launcher shells
+static const float LASER_RANGE = 640.0f;
+static const float LASER_TICK_TIME = 0.09f;
+static const int LASER_TICK_DAMAGE = 9;
+static const int LASER_BOSS_TICK_DAMAGE = 12;
+static const float ARC_RANGE = 520.0f;
+static const float ARC_CHAIN_RANGE = 230.0f;
+static const int ARC_DAMAGE = 22;
+static const float ARC_FLASH_TIME = 0.18f;
+static const int ARC_MAX_TARGETS = 3;
 
 static const float WHIP_SWING_DURATION = 0.34f; // seconds for the animated plasma whip slash
 static const float FIRE_FLASH_DURATION = 0.09f; // muzzle flash lifetime for guns
@@ -135,10 +150,63 @@ static void draw_bar_screen(float x, float y, float width, float height, float f
     }
 }
 
+static const int SPACE_CHIP_VALUE = 250;
+
+// Pick an open-air hover spot for a dropped mega chip: above the kill, fanned
+// out, and kept clear of platforms so the player has to jump for it.
+static void find_chip_spawn_position(const std::vector<Platform>& platforms, float dropX, float dropY,
+                                      float cameraY, float viewHeight, float shaftWidth,
+                                      float* outX, float* outY) {
+    static const float offsets[][2] = {
+        { 0.0f, -146.0f }, { -72.0f, -132.0f }, { 72.0f, -132.0f },
+        { -112.0f, -156.0f }, { 112.0f, -156.0f }, { 0.0f, -192.0f },
+        { -64.0f, -184.0f }, { 64.0f, -184.0f }, { 0.0f, -100.0f },
+        { -124.0f, -104.0f }, { 124.0f, -104.0f },
+    };
+    const float margin = 46.0f;
+    const float half = 14.0f;
+    float minY = cameraY + 84.0f;
+    float maxY = cameraY + viewHeight - 96.0f;
+    if (maxY < minY) maxY = minY;
+
+    for (const auto& off : offsets) {
+        float x = dropX + off[0];
+        float y = dropY + off[1];
+        if (x < 30.0f) x = 30.0f;
+        if (x > shaftWidth - 30.0f) x = shaftWidth - 30.0f;
+        if (y < minY) y = minY;
+        if (y > maxY) y = maxY;
+
+        bool clear = true;
+        for (const Platform& plat : platforms) {
+            if (plat.broken) continue;
+            if (x + half > plat.x - margin && x - half < plat.x + plat.width + margin &&
+                y + half > plat.y - margin && y - half < plat.y + plat.height + margin) {
+                clear = false;
+                break;
+            }
+        }
+        if (clear) {
+            *outX = x;
+            *outY = y;
+            return;
+        }
+    }
+
+    float fallbackX = dropX;
+    if (fallbackX < 30.0f) fallbackX = 30.0f;
+    if (fallbackX > shaftWidth - 30.0f) fallbackX = shaftWidth - 30.0f;
+    float fallbackY = dropY - 146.0f;
+    if (fallbackY < minY) fallbackY = minY;
+    if (fallbackY > maxY) fallbackY = maxY;
+    *outX = fallbackX;
+    *outY = fallbackY;
+}
+
 static void draw_hud(int playerHealth, int level, float climbProgress,
                       WeaponType activeWeapon, BulletUpgrade activeUpgrade,
                       BulletUpgrade tempUpgrade, int tempShotsLeft,
-                      int bombCharges, bool hasShield,
+                      int bombCharges, bool hasShield, int credits,
                       const Boss& boss, GamePhase phase,
                       int windowWidth, int windowHeight) {
     // Health.
@@ -179,6 +247,17 @@ static void draw_hud(int playerHealth, int level, float climbProgress,
         renderer_draw_text_screen(abilityLine, (float)windowWidth - 16.0f - abilityWidth, 58.0f,
                                   1.5f, 0.55f, 0.85f, 1.0f);
     }
+
+    // Space credits from mega chips, right-aligned under the printer bar.
+    char creditLine[32];
+    snprintf(creditLine, sizeof(creditLine), "CREDITS %d", credits);
+    float creditWidth = renderer_text_width(creditLine, 1.5f);
+    float creditX = (float)windowWidth - 16.0f - creditWidth;
+    renderer_draw_text_screen(creditLine, creditX, 78.0f, 1.5f, 1.0f, 0.86f, 0.35f);
+    // Tiny gold chip glyph before the number.
+    renderer_draw_rect(creditX - 16.0f, 82.0f, 10.0f, 10.0f, 1.0f, 0.80f, 0.26f, 1.0f);
+    renderer_draw_rect(creditX - 14.0f, 84.0f, 6.0f, 6.0f, 0.06f, 0.09f, 0.16f, 1.0f);
+    renderer_draw_rect(creditX - 13.0f, 86.0f, 4.0f, 2.0f, 0.42f, 0.95f, 1.0f, 1.0f);
 
     // Level number.
     char levelLine[32];
@@ -232,50 +311,191 @@ static void draw_hud(int playerHealth, int level, float climbProgress,
     }
 }
 
+static void upgrade_accent(BulletUpgrade upgrade, float* r, float* g, float* b) {
+    switch (upgrade) {
+        case BulletUpgrade::Spread:       *r = 0.45f; *g = 0.88f; *b = 1.0f;  break;
+        case BulletUpgrade::Piercing:     *r = 0.40f; *g = 1.0f;  *b = 0.85f; break;
+        case BulletUpgrade::Bouncing:     *r = 0.50f; *g = 1.0f;  *b = 0.55f; break;
+        case BulletUpgrade::Explosive:    *r = 1.0f;  *g = 0.62f; *b = 0.22f; break;
+        case BulletUpgrade::MultiGrenade: *r = 1.0f;  *g = 0.50f; *b = 0.25f; break;
+        case BulletUpgrade::Laser:        *r = 0.35f; *g = 0.95f; *b = 1.0f;  break;
+        case BulletUpgrade::Arc:          *r = 1.0f;  *g = 0.90f; *b = 0.35f; break;
+        default:                          *r = 1.0f;  *g = 1.0f;  *b = 1.0f;  break;
+    }
+}
+
+// Chunky beveled pixel panel with riveted frame and cut corners.
+static void draw_pixel_panel(float x, float y, float w, float h,
+                              float fr, float fg, float fb, float fillR, float fillG, float fillB) {
+    renderer_draw_rect_screen(x + 4.0f, y + 5.0f, w, h, 0.0f, 0.0f, 0.0f, 0.55f);
+    renderer_draw_rect_screen(x, y, w, h, 0.03f, 0.035f, 0.07f, 1.0f);
+    renderer_draw_rect_screen(x + 2.0f, y + 2.0f, w - 4.0f, h - 4.0f, fr * 0.55f, fg * 0.55f, fb * 0.55f, 1.0f);
+    renderer_draw_rect_screen(x + 4.0f, y + 4.0f, w - 8.0f, h - 8.0f, fr, fg, fb, 1.0f);
+    renderer_draw_rect_screen(x + 6.0f, y + 6.0f, w - 12.0f, h - 12.0f, fillR, fillG, fillB, 1.0f);
+    renderer_draw_rect_screen(x + 6.0f, y + 6.0f, w - 12.0f, 3.0f, 1.0f, 1.0f, 1.0f, 0.16f);
+    renderer_draw_rect_screen(x + 6.0f, y + h - 10.0f, w - 12.0f, 4.0f, 0.0f, 0.0f, 0.0f, 0.35f);
+    renderer_draw_rect_screen(x + 6.0f, y + 6.0f, 3.0f, h - 12.0f, 1.0f, 1.0f, 1.0f, 0.08f);
+    renderer_draw_rect_screen(x + w - 9.0f, y + 6.0f, 3.0f, h - 12.0f, 0.0f, 0.0f, 0.0f, 0.28f);
+    // Notched corners + rivets.
+    renderer_draw_rect_screen(x, y, 4.0f, 4.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+    renderer_draw_rect_screen(x + 10.0f, y + 10.0f, 4.0f, 4.0f, 0.02f, 0.02f, 0.05f, 1.0f);
+    renderer_draw_rect_screen(x + w - 14.0f, y + 10.0f, 4.0f, 4.0f, 0.02f, 0.02f, 0.05f, 1.0f);
+    renderer_draw_rect_screen(x + 10.0f, y + h - 14.0f, 4.0f, 4.0f, 0.02f, 0.02f, 0.05f, 1.0f);
+    renderer_draw_rect_screen(x + w - 14.0f, y + h - 14.0f, 4.0f, 4.0f, 0.02f, 0.02f, 0.05f, 1.0f);
+    renderer_draw_rect_screen(x + 11.0f, y + 11.0f, 2.0f, 2.0f, 0.75f, 0.8f, 0.95f, 0.8f);
+    renderer_draw_rect_screen(x + w - 13.0f, y + 11.0f, 2.0f, 2.0f, 0.75f, 0.8f, 0.95f, 0.8f);
+    renderer_draw_rect_screen(x + 11.0f, y + h - 13.0f, 2.0f, 2.0f, 0.75f, 0.8f, 0.95f, 0.8f);
+    renderer_draw_rect_screen(x + w - 13.0f, y + h - 13.0f, 2.0f, 2.0f, 0.75f, 0.8f, 0.95f, 0.8f);
+}
+
 static void draw_upgrade_choices(BulletUpgrade activeUpgrade, const SpriteTexture* upgradeIcons,
-                                  int windowWidth, int windowHeight) {
-    renderer_draw_rect_screen(0.0f, 0.0f, (float)windowWidth, (float)windowHeight,
-                              0.02f, 0.02f, 0.05f, 0.72f);
-    draw_centered_text("BOSS DEFEATED", (float)windowWidth * 0.5f, 130.0f, 2.5f,
-                       0.8f, 0.9f, 1.0f);
-    draw_centered_text("CHOOSE AN UPGRADE", (float)windowWidth * 0.5f, 172.0f, 3.0f,
-                       1.0f, 0.95f, 0.8f);
-    draw_centered_text("PRESS 1 - 4", (float)windowWidth * 0.5f, 208.0f, 1.5f,
-                       0.7f, 0.7f, 0.8f);
+                                  int windowWidth, int windowHeight, float elapsedTime) {
+    const int COUNT = (int)BulletUpgrade::Count - 1;
+    float w = (float)windowWidth;
+    float h = (float)windowHeight;
 
-    float cardX = 90.0f;
-    float cardW = 540.0f;
-    float cardH = 92.0f;
-    float startY = 250.0f;
-    float gap = 14.0f;
+    // Dim the arena with retro scanline bands.
+    renderer_draw_rect_screen(0.0f, 0.0f, w, h, 0.015f, 0.02f, 0.045f, 0.93f);
+    for (int y = 0; y < windowHeight; y += 6) {
+        renderer_draw_rect_screen(0.0f, (float)y, w, 2.0f, 0.04f, 0.07f, 0.14f, 0.30f);
+    }
 
-    for (int i = 0; i < 4; i++) {
+    // Header panel.
+    float headerW = 560.0f;
+    float headerX = (w - headerW) * 0.5f;
+    float headerY = 10.0f;
+    float headerH = 84.0f;
+    draw_pixel_panel(headerX, headerY, headerW, headerH, 0.30f, 0.75f, 1.0f, 0.07f, 0.10f, 0.18f);
+    draw_centered_text("BOSS DEFEATED", w * 0.5f, headerY + 11.0f, 1.5f, 1.0f, 0.80f, 0.32f);
+    draw_centered_text("CHOOSE UPGRADE", w * 0.5f, headerY + 30.0f, 3.0f, 1.0f, 0.96f, 0.82f);
+    draw_centered_text("PRESS 1 - 7", w * 0.5f, headerY + 62.0f, 1.5f, 0.65f, 0.85f, 1.0f);
+
+    const float cardW = 302.0f;
+    const float gapX = 16.0f;
+    const float gapY = 10.0f;
+    const float topY = 102.0f;
+    const float footerY = h - 38.0f;
+    float cardH = (footerY - 12.0f - topY - gapY * 3.0f) / 4.0f;
+    if (cardH > 150.0f) cardH = 150.0f;
+    if (cardH < 112.0f) cardH = 112.0f;
+    const float leftX = (w - (cardW * 2.0f + gapX)) * 0.5f;
+
+    for (int i = 0; i < COUNT; i++) {
         BulletUpgrade upgrade = (BulletUpgrade)(i + 1);
         bool selected = (upgrade == activeUpgrade);
-        float y = startY + i * (cardH + gap);
+        int col = i % 2;
+        int row = i / 2;
+        float x = leftX + (float)col * (cardW + gapX);
+        float y = topY + (float)row * (cardH + gapY);
 
-        renderer_draw_rect_screen(cardX, y, cardW, cardH, 0.12f, 0.14f, 0.22f, 0.96f);
-        float borderR = selected ? 1.0f : 0.35f;
-        float borderG = selected ? 0.85f : 0.55f;
-        float borderB = selected ? 0.3f : 0.8f;
-        float t = 2.0f;
-        renderer_draw_rect_screen(cardX, y, cardW, t, borderR, borderG, borderB, 1.0f);
-        renderer_draw_rect_screen(cardX, y + cardH - t, cardW, t, borderR, borderG, borderB, 1.0f);
-        renderer_draw_rect_screen(cardX, y, t, cardH, borderR, borderG, borderB, 1.0f);
-        renderer_draw_rect_screen(cardX + cardW - t, y, t, cardH, borderR, borderG, borderB, 1.0f);
+        float ar, ag, ab;
+        upgrade_accent(upgrade, &ar, &ag, &ab);
+        float pulse = 0.5f + 0.5f * std::sin(elapsedTime * 7.0f);
 
-        char title[48];
-        snprintf(title, sizeof(title), "%d. %s", i + 1, bullet_upgrade_name(upgrade));
-        renderer_draw_text_screen(title, cardX + 22.0f, y + 16.0f, 2.5f,
-                                  1.0f, 0.95f, 0.8f);
-        renderer_draw_text_screen(bullet_upgrade_description(upgrade), cardX + 22.0f, y + 52.0f,
-                                  1.5f, 0.75f, 0.85f, 0.95f);
+        // Drop shadow.
+        renderer_draw_rect_screen(x + 5.0f, y + 6.0f, cardW, cardH, 0.0f, 0.0f, 0.0f, 0.55f);
+
+        // Card body: dark navy plate with bright bevel and inner slot.
+        float br = selected ? 1.0f : 0.28f;
+        float bg = selected ? 0.85f : 0.42f;
+        float bb = selected ? 0.35f : 0.68f;
         if (selected) {
-            renderer_draw_text_screen("EQUIPPED", cardX + 260.0f, y + 20.0f, 1.5f,
-                                      0.4f, 1.0f, 0.5f);
+            br = 0.55f + 0.45f * pulse;
+            bg = 0.80f + 0.15f * pulse;
+            bb = 0.25f + 0.20f * pulse;
         }
-        sprite_draw_screen(upgradeIcons[i], cardX + cardW - 78.0f, y + 20.0f, 3.0f, false);
+        renderer_draw_rect_screen(x, y, cardW, cardH, 0.02f, 0.025f, 0.05f, 1.0f);
+        renderer_draw_rect_screen(x + 2.0f, y + 2.0f, cardW - 4.0f, cardH - 4.0f, br, bg, bb, 1.0f);
+        renderer_draw_rect_screen(x + 5.0f, y + 5.0f, cardW - 10.0f, cardH - 10.0f,
+                                  selected ? 0.10f : 0.075f,
+                                  selected ? 0.11f : 0.09f,
+                                  selected ? 0.20f : 0.16f, 1.0f);
+        renderer_draw_rect_screen(x + 5.0f, y + 5.0f, cardW - 10.0f, 3.0f, 1.0f, 1.0f, 1.0f, 0.12f);
+        renderer_draw_rect_screen(x + 5.0f, y + cardH - 10.0f, cardW - 10.0f, 5.0f, 0.0f, 0.0f, 0.0f, 0.35f);
+
+        // Rivets.
+        renderer_draw_rect_screen(x + 9.0f, y + 9.0f, 4.0f, 4.0f, 0.02f, 0.02f, 0.05f, 1.0f);
+        renderer_draw_rect_screen(x + cardW - 13.0f, y + 9.0f, 4.0f, 4.0f, 0.02f, 0.02f, 0.05f, 1.0f);
+        renderer_draw_rect_screen(x + 9.0f, y + cardH - 13.0f, 4.0f, 4.0f, 0.02f, 0.02f, 0.05f, 1.0f);
+        renderer_draw_rect_screen(x + cardW - 13.0f, y + cardH - 13.0f, 4.0f, 4.0f, 0.02f, 0.02f, 0.05f, 1.0f);
+
+        // Selected corner brackets.
+        if (selected) {
+            float cl = 22.0f;
+            float rr = 0.55f + 0.45f * pulse;
+            float gg = 0.90f;
+            renderer_draw_rect_screen(x - 3.0f, y - 3.0f, cl, 5.0f, rr, gg, 0.35f, 1.0f);
+            renderer_draw_rect_screen(x - 3.0f, y - 3.0f, 5.0f, cl, rr, gg, 0.35f, 1.0f);
+            renderer_draw_rect_screen(x + cardW + 3.0f - cl, y - 3.0f, cl, 5.0f, rr, gg, 0.35f, 1.0f);
+            renderer_draw_rect_screen(x + cardW - 2.0f, y - 3.0f, 5.0f, cl, rr, gg, 0.35f, 1.0f);
+            renderer_draw_rect_screen(x - 3.0f, y + cardH - 2.0f, cl, 5.0f, rr, gg, 0.35f, 1.0f);
+            renderer_draw_rect_screen(x - 3.0f, y + cardH + 3.0f - cl, 5.0f, cl, rr, gg, 0.35f, 1.0f);
+            renderer_draw_rect_screen(x + cardW + 3.0f - cl, y + cardH - 2.0f, cl, 5.0f, rr, gg, 0.35f, 1.0f);
+            renderer_draw_rect_screen(x + cardW - 2.0f, y + cardH + 3.0f - cl, 5.0f, cl, rr, gg, 0.35f, 1.0f);
+        }
+
+        // Icon plate on the left: recessed dark slot with glowing rim.
+        float plateSize = 84.0f;
+        float plateX = x + 16.0f;
+        float plateY = y + (cardH - plateSize) * 0.5f;
+        renderer_draw_rect_screen(plateX - 3.0f, plateY - 3.0f, plateSize + 6.0f, plateSize + 6.0f,
+                                  ar * 0.9f, ag * 0.9f, ab * 0.9f, 0.55f + 0.35f * pulse);
+        renderer_draw_rect_screen(plateX, plateY, plateSize, plateSize, 0.03f, 0.035f, 0.07f, 1.0f);
+        renderer_draw_rect_screen(plateX + 3.0f, plateY + 3.0f, plateSize - 6.0f, plateSize - 6.0f,
+                                  0.11f, 0.13f, 0.23f, 1.0f);
+        renderer_draw_rect_screen(plateX + 3.0f, plateY + 3.0f, plateSize - 6.0f, 4.0f,
+                                  ar, ag, ab, 0.25f);
+        for (int k = 0; k < 4; k++) {
+            float px = (k & 1) ? plateX + plateSize - 8.0f : plateX + 4.0f;
+            float py = (k & 2) ? plateY + plateSize - 8.0f : plateY + 4.0f;
+            renderer_draw_rect_screen(px, py, 4.0f, 4.0f, 0.0f, 0.0f, 0.0f, 0.7f);
+            renderer_draw_rect_screen(px, py, 2.0f, 2.0f, 0.75f, 0.82f, 0.95f, 0.85f);
+        }
+        // 24x24 icon at 3x = 72px, centred on the 84px plate.
+        sprite_draw_screen(upgradeIcons[i], plateX + 6.0f, plateY + 6.0f, 3.0f, false);
+
+        // Key badge overlapping the plate's top-left.
+        renderer_draw_rect_screen(x + 6.0f, y + 6.0f, 26.0f, 24.0f, 0.02f, 0.02f, 0.05f, 1.0f);
+        renderer_draw_rect_screen(x + 8.0f, y + 8.0f, 22.0f, 20.0f,
+                                  selected ? 1.0f : 0.22f,
+                                  selected ? 0.82f : 0.28f,
+                                  selected ? 0.28f : 0.42f, 1.0f);
+        char keyText[4];
+        snprintf(keyText, sizeof(keyText), "%d", i + 1);
+        renderer_draw_text_screen(keyText, x + 13.0f, y + 11.0f, 2.0f,
+                                  selected ? 0.06f : 0.92f,
+                                  selected ? 0.06f : 0.95f,
+                                  selected ? 0.10f : 1.0f);
+
+        // Text column.
+        float tx = x + 112.0f;
+        renderer_draw_text_screen(bullet_upgrade_name(upgrade), tx, y + 16.0f, 2.0f,
+                                  selected ? 1.0f : 0.95f,
+                                  selected ? 0.96f : 0.93f,
+                                  selected ? 0.78f : 0.85f);
+        renderer_draw_text_screen(bullet_upgrade_description(upgrade), tx, y + 42.0f, 1.5f,
+                                  0.72f, 0.82f, 0.95f);
+        // Accent stripe under the description.
+        renderer_draw_rect_screen(tx, y + 64.0f, 150.0f, 4.0f, 0.02f, 0.02f, 0.05f, 1.0f);
+        renderer_draw_rect_screen(tx, y + 64.0f, 150.0f, 2.0f, ar, ag, ab, 0.85f);
+
+        if (selected) {
+            // Pulsing "EQUIPPED" tag.
+            float tagOn = 0.65f + 0.35f * pulse;
+            renderer_draw_rect_screen(tx, y + 78.0f, 104.0f, 24.0f, 0.04f, 0.16f, 0.08f, 0.95f);
+            renderer_draw_rect_screen(tx, y + 78.0f, 104.0f, 3.0f, 0.35f, 1.0f, 0.55f, tagOn);
+            renderer_draw_rect_screen(tx, y + 99.0f, 104.0f, 3.0f, 0.20f, 0.65f, 0.35f, tagOn);
+            renderer_draw_text_screen("EQUIPPED", tx + 8.0f, y + 84.0f, 1.5f,
+                                      0.45f, 1.0f, 0.60f, tagOn);
+        } else {
+            renderer_draw_text_screen("SELECT", tx, y + 84.0f, 1.5f, 0.50f, 0.62f, 0.82f);
+        }
     }
+
+    draw_centered_text("UPGRADES CAN BE CYCLED IN COMBAT WITH Q", w * 0.5f,
+                       footerY, 1.5f, 0.55f, 0.65f, 0.85f);
+    draw_centered_text("E SWITCHES WEAPON   -   G INK BOMB", w * 0.5f,
+                       footerY + 20.0f, 1.5f, 0.45f, 0.55f, 0.75f);
 }
 
 // Renders the plasma whip-sword as a tapered, glowing, wavy energy lash from
@@ -316,10 +536,228 @@ static void draw_idle_whip(float handX, float handY, bool facingLeft, float time
     renderer_draw_circle(handX, handY, 3.0f, 0.98f, 0.82f, 0.35f, 0.9f);
 }
 
+struct LaserBeam {
+    bool active;
+    float startX, startY;
+    float endX, endY;
+    float age;
+};
+
+struct ArcBolt {
+    float x1, y1, x2, y2;
+    float timer;
+};
+
+static float segment_point_dist_sq(float ax, float ay, float bx, float by, float px, float py) {
+    float vx = bx - ax;
+    float vy = by - ay;
+    float wx = px - ax;
+    float wy = py - ay;
+    float len2 = vx * vx + vy * vy;
+    float u = len2 > 1e-6f ? (wx * vx + wy * vy) / len2 : 0.0f;
+    u = clamp01(u);
+    float dx = px - (ax + vx * u);
+    float dy = py - (ay + vy * u);
+    return dx * dx + dy * dy;
+}
+
+static float ray_platform_distance(float ox, float oy, float dx, float dy, float maxDist,
+                                   const std::vector<Platform>& platforms) {
+    float best = maxDist;
+    for (const Platform& p : platforms) {
+        if (p.broken) continue;
+        float tmin = 0.0f;
+        float tmax = best;
+        bool hit = true;
+        if (std::fabs(dx) < 1e-6f) {
+            if (ox < p.x || ox > p.x + p.width) hit = false;
+        } else {
+            float t1 = (p.x - ox) / dx;
+            float t2 = (p.x + p.width - ox) / dx;
+            if (t1 > t2) { float tmp = t1; t1 = t2; t2 = tmp; }
+            if (t1 > tmin) tmin = t1;
+            if (t2 < tmax) tmax = t2;
+            if (tmin > tmax) hit = false;
+        }
+        if (hit) {
+            if (std::fabs(dy) < 1e-6f) {
+                if (oy < p.y || oy > p.y + p.height) hit = false;
+            } else {
+                float t1 = (p.y - oy) / dy;
+                float t2 = (p.y + p.height - oy) / dy;
+                if (t1 > t2) { float tmp = t1; t1 = t2; t2 = tmp; }
+                if (t1 > tmin) tmin = t1;
+                if (t2 < tmax) tmax = t2;
+                if (tmin > tmax) hit = false;
+            }
+        }
+        if (hit && tmin > 0.001f && tmin < best) best = tmin;
+    }
+    return best;
+}
+
+static void fire_arc_taser(ArcBolt* bolts, float startX, float startY, float dirX, float dirY,
+                           EnemySystem& enemies, Boss& boss, bool bossFight) {
+    for (int i = 0; i < ARC_MAX_TARGETS; i++) bolts[i].timer = 0.0f;
+
+    int usedEnemy[ARC_MAX_TARGETS];
+    int usedSeg[ARC_MAX_TARGETS];
+    int usedCount = 0;
+
+    float fromX = startX;
+    float fromY = startY;
+
+    for (int hop = 0; hop < ARC_MAX_TARGETS; hop++) {
+        float range = (hop == 0) ? ARC_RANGE : ARC_CHAIN_RANGE;
+        float bestScore = 1e18f;
+        float bestX = 0.0f, bestY = 0.0f;
+        int bestKind = -1; // 0 = enemy body, 1 = centipede segment, 2 = boss
+        int bestEnemy = -1;
+        int bestSeg = -1;
+
+        for (int e = 0; e < MAX_ENEMIES; e++) {
+            const Enemy& enemy = enemies.enemies[e];
+            if (!enemy.active || enemy.isBeingPrinted || enemy.friendly) continue;
+            if (enemy.type == EnemyType::Centipede) {
+                if (!enemy.segmentsReady) continue;
+                for (int s = 0; s < enemy.segmentCount; s++) {
+                    if (!enemy.segAlive[s]) continue;
+                    bool used = false;
+                    for (int u = 0; u < usedCount; u++) {
+                        if (usedEnemy[u] == e && usedSeg[u] == s) { used = true; break; }
+                    }
+                    if (used) continue;
+                    float cx = enemy.segX[s];
+                    float cy = enemy.segY[s];
+                    float dx = cx - fromX;
+                    float dy = cy - fromY;
+                    float dist = std::sqrt(dx * dx + dy * dy);
+                    if (dist > range) continue;
+                    float score = dist;
+                    if (hop == 0 && dist > 1.0f) {
+                        float dot = (dx * dirX + dy * dirY) / dist;
+                        if (dot < -0.35f) continue;
+                        score -= 90.0f * dot;
+                    }
+                    if (score < bestScore) {
+                        bestScore = score; bestX = cx; bestY = cy;
+                        bestKind = 1; bestEnemy = e; bestSeg = s;
+                    }
+                }
+            } else {
+                bool used = false;
+                for (int u = 0; u < usedCount; u++) {
+                    if (usedEnemy[u] == e && usedSeg[u] == -1) { used = true; break; }
+                }
+                if (used) continue;
+                float cx = enemy.x + enemy.width * 0.5f;
+                float cy = enemy.y + enemy.height * 0.5f;
+                float dx = cx - fromX;
+                float dy = cy - fromY;
+                float dist = std::sqrt(dx * dx + dy * dy);
+                if (dist > range) continue;
+                float score = dist;
+                if (hop == 0 && dist > 1.0f) {
+                    float dot = (dx * dirX + dy * dirY) / dist;
+                    if (dot < -0.35f) continue;
+                    score -= 90.0f * dot;
+                }
+                if (score < bestScore) {
+                    bestScore = score; bestX = cx; bestY = cy;
+                    bestKind = 0; bestEnemy = e; bestSeg = -1;
+                }
+            }
+        }
+
+        if (bossFight && boss.health > 0) {
+            bool used = false;
+            for (int u = 0; u < usedCount; u++) {
+                if (usedEnemy[u] == -1) { used = true; break; }
+            }
+            if (!used) {
+                float cx = boss.x;
+                float cy = boss.y;
+                float dx = cx - fromX;
+                float dy = cy - fromY;
+                float dist = std::sqrt(dx * dx + dy * dy);
+                if (dist <= range) {
+                    float score = dist - 30.0f;
+                    if (hop == 0 && dist > 1.0f) {
+                        float dot = (dx * dirX + dy * dirY) / dist;
+                        if (dot >= -0.35f) score -= 90.0f * dot;
+                    }
+                    if (score < bestScore) {
+                        bestScore = score; bestX = cx; bestY = cy;
+                        bestKind = 2; bestEnemy = -1; bestSeg = -1;
+                    }
+                }
+            }
+        }
+
+        if (bestKind < 0) break;
+
+        bolts[hop].x1 = fromX;
+        bolts[hop].y1 = fromY;
+        bolts[hop].x2 = bestX;
+        bolts[hop].y2 = bestY;
+        bolts[hop].timer = ARC_FLASH_TIME;
+
+        if (bestKind == 2) {
+            boss_damage(boss, ARC_DAMAGE);
+        } else if (bestKind == 1) {
+            enemy_system_damage_segment(enemies.enemies[bestEnemy], bestSeg, ARC_DAMAGE, nullptr);
+        } else {
+            enemy_system_damage(enemies.enemies[bestEnemy], ARC_DAMAGE, nullptr);
+        }
+        usedEnemy[usedCount] = bestEnemy;
+        usedSeg[usedCount] = bestSeg;
+        usedCount++;
+
+        fromX = bestX;
+        fromY = bestY;
+    }
+}
+
+static void draw_pixel_lightning(const ArcBolt& bolt, float elapsedTime) {
+    float alpha = clamp01(bolt.timer / ARC_FLASH_TIME);
+    if (alpha <= 0.0f) return;
+    float dx = bolt.x2 - bolt.x1;
+    float dy = bolt.y2 - bolt.y1;
+    float len = std::sqrt(dx * dx + dy * dy);
+    if (len < 1.0f) return;
+    float nx = -dy / len;
+    float ny = dx / len;
+    const int STEPS = 9;
+    float phase = std::floor(elapsedTime * 30.0f) * 1.7f;
+    float prevX = bolt.x1;
+    float prevY = bolt.y1;
+    for (int i = 1; i <= STEPS; i++) {
+        float u = (float)i / (float)STEPS;
+        float jitter = (i == STEPS) ? 0.0f : std::sin(phase + (float)i * 2.3f + bolt.x1 * 0.07f) * 10.0f;
+        float px = bolt.x1 + dx * u + nx * jitter;
+        float py = bolt.y1 + dy * u + ny * jitter;
+        // Chunky stepped pixel segments: wide gold glow, hot white core.
+        int count = (int)(std::sqrt((px - prevX) * (px - prevX) + (py - prevY) * (py - prevY)) / 4.0f) + 1;
+        for (int k = 0; k < count; k++) {
+            float ku = (float)k / (float)count;
+            float bx = std::floor((prevX + (px - prevX) * ku) / 2.0f) * 2.0f;
+            float by = std::floor((prevY + (py - prevY) * ku) / 2.0f) * 2.0f;
+            renderer_draw_rect(bx - 4.0f, by - 4.0f, 8.0f, 8.0f, 1.0f, 0.84f, 0.22f, 0.42f * alpha);
+            renderer_draw_rect(bx - 3.0f, by - 3.0f, 6.0f, 6.0f, 1.0f, 0.95f, 0.45f, 0.95f * alpha);
+            renderer_draw_rect(bx - 1.5f, by - 1.5f, 3.0f, 3.0f, 1.0f, 1.0f, 1.0f, alpha);
+        }
+        prevX = px;
+        prevY = py;
+    }
+    renderer_draw_rect(bolt.x2 - 6.0f, bolt.y2 - 6.0f, 12.0f, 12.0f, 1.0f, 0.75f, 0.25f, 0.45f * alpha);
+    renderer_draw_rect(bolt.x2 - 3.0f, bolt.y2 - 3.0f, 6.0f, 6.0f, 1.0f, 1.0f, 0.85f, 0.95f * alpha);
+}
+
 int main() {
     PlatformWindow* window = platform_create_window("Printfall", 720, 1080);
 
     srand((unsigned)time(nullptr));
+    audio_init();
 
     SpriteTexture tileTexture = tile_create_platform_texture();
     SpriteTexture spikeTexture = tile_create_spike_texture();
@@ -329,15 +767,21 @@ int main() {
         tile_create_degrade_texture(2),
     };
     PrinterSpriteSet printerSprites = printer_sprites_load();
-    SpriteTexture upgradeIcons[4] = {
+    SpriteTexture upgradeIcons[7] = {
         upgrade_sprite_create(BulletUpgrade::Spread),
         upgrade_sprite_create(BulletUpgrade::Piercing),
         upgrade_sprite_create(BulletUpgrade::Bouncing),
         upgrade_sprite_create(BulletUpgrade::Explosive),
+        upgrade_sprite_create(BulletUpgrade::MultiGrenade),
+        upgrade_sprite_create(BulletUpgrade::Laser),
+        upgrade_sprite_create(BulletUpgrade::Arc),
     };
     SpriteTexture walkerTexture = enemy_sprite_create(EnemyType::Walker);
     SpriteTexture flyerTexture = enemy_sprite_create(EnemyType::Flyer);
     SpriteTexture turretTexture = enemy_sprite_create(EnemyType::Turret);
+    SpriteTexture chargerTexture = enemy_sprite_create(EnemyType::Charger);
+    SpriteTexture bomberTexture = enemy_sprite_create(EnemyType::Bomber);
+    SpriteTexture wardenTexture = enemy_sprite_create(EnemyType::Warden);
     SpriteTexture centipedeHeadTexture = enemy_sprite_create_centipede_part(0);
     SpriteTexture centipedeBodyTexture = enemy_sprite_create_centipede_part(1);
     SpriteTexture centipedeTailTexture = enemy_sprite_create_centipede_part(2);
@@ -351,12 +795,14 @@ int main() {
     PlayerSpriteSet sprites = player_sprites_load();
     Starfield starfield = starfield_create();
     BlastSprites blasts = blast_sprites_load();
+    const BulletSprites& bulletSprites = bullet_sprites_get();
     CheckpointSpriteSet checkpointSprites = checkpoint_sprites_load();
     const float CP_SCALE = 2.0f;
 
     bool introPlayed = false;
     if (!getenv("PRINTFALL_SKIP_INTRO")) {
         if (!intro_play(window, printerSprites, tileTexture)) {
+            audio_shutdown();
             platform_destroy_window(window);
             return 0;
         }
@@ -380,6 +826,10 @@ int main() {
         GrenadeSystem grenades = grenade_system_create();
         EnemySystem enemies = enemy_system_create();
         ExplosionSystem explosions = {};
+        ParticleSystem particles = particle_system_create();
+        LaserBeam laser = {};
+        ArcBolt arcBolts[ARC_MAX_TARGETS] = {};
+        float laserTickTimer = 0.0f;
         CheckpointSystem checkpoints = checkpoint_system_create();
         int normalPlatformsSinceCheckpoint = 0;
 
@@ -400,6 +850,10 @@ int main() {
 
         WeaponType activeWeapon = WeaponType::Bullet;
         BulletUpgrade activeUpgrade = BulletUpgrade::Spread;
+        if (const char* loadout = getenv("PRINTFALL_TEST_LOADOUT")) {
+            int pick = atoi(loadout);
+            if (pick >= 1 && pick < (int)BulletUpgrade::Count) activeUpgrade = (BulletUpgrade)pick;
+        }
         float whipCooldownTimer = 0.0f;
         float whipSwingTimer = 0.0f;
         float whipAimDirX = 1.0f;
@@ -410,6 +864,7 @@ int main() {
         float playerAirTime = 0.0f;
 
         GamePhase phase = GamePhase::Playing;
+        if (getenv("PRINTFALL_TEST_UPGRADE")) phase = GamePhase::UpgradeChoice;
         bool paused = false;
         int level = 1;
         float levelStartY = startY;
@@ -437,6 +892,7 @@ int main() {
         int tempShotsLeft = 0;
         int bombCharges = 0;
         bool hasShield = false;
+        int credits = 0;
         float shieldFlashTimer = 0.0f;
         float bombFlashTimer = 0.0f;
         float bombFlashX = 0.0f;
@@ -507,7 +963,8 @@ int main() {
                 elapsedTime += dt;
 
                 if (phase == GamePhase::UpgradeChoice) {
-                    if (input.numberPressed >= 1 && input.numberPressed <= 4) {
+                    if (input.numberPressed >= 1 &&
+                        input.numberPressed <= (int)BulletUpgrade::Count - 1) {
                         activeUpgrade = (BulletUpgrade)input.numberPressed;
                         level++;
                         levelStartY = levelEndY;
@@ -577,6 +1034,7 @@ int main() {
 
                             // Turn to face the aim direction when attacking.
                             player.facingLeft = dirX < 0.0f;
+                            audio_play(Sfx::Shoot);
 
                             switch (activeWeapon) {
                                 case WeaponType::Bullet: {
@@ -588,10 +1046,12 @@ int main() {
                                     BulletUpgrade shotUpgrade = activeUpgrade;
                                     if (tempShotsLeft > 0) {
                                         shotUpgrade = tempUpgrade;
-                                        tempShotsLeft--;
-                                        if (tempShotsLeft <= 0) {
-                                            tempShotsLeft = 0;
-                                            tempUpgrade = BulletUpgrade::None;
+                                        if (shotUpgrade != BulletUpgrade::Laser) {
+                                            tempShotsLeft--;
+                                            if (tempShotsLeft <= 0) {
+                                                tempShotsLeft = 0;
+                                                tempUpgrade = BulletUpgrade::None;
+                                            }
                                         }
                                     }
                                     switch (shotUpgrade) {
@@ -622,9 +1082,32 @@ int main() {
                                                                 dirX * EXPLOSIVE_SPEED, dirY * EXPLOSIVE_SPEED,
                                                                 BulletUpgrade::Explosive, 12);
                                             break;
+                                        case BulletUpgrade::MultiGrenade: {
+                                            float baseAngle = std::atan2(dirY, dirX);
+                                            float fan[3] = { -GRENADE_VOLLEY_ANGLE, 0.0f, GRENADE_VOLLEY_ANGLE };
+                                            for (float offset : fan) {
+                                                float a = baseAngle + offset;
+                                                grenade_system_throw(grenades, playerCenterX, playerCenterY,
+                                                                     std::cos(a) * GRENADE_THROW_SPEED * 0.92f,
+                                                                     std::sin(a) * GRENADE_THROW_SPEED * 0.92f, false);
+                                            }
+                                            break;
+                                        }
+                                        case BulletUpgrade::Laser:
+                                            // Sustained beam is driven by the held-fire logic below.
+                                            break;
+                                        case BulletUpgrade::Arc:
+                                            fire_arc_taser(arcBolts, playerCenterX, playerCenterY, dirX, dirY,
+                                                           enemies, boss, phase == GamePhase::BossFight);
+                                            break;
                                         default:
                                             break;
                                     }
+                                    particle_burst(particles, playerCenterX + dirX * 22.0f,
+                                                   playerCenterY + dirY * 22.0f, 7,
+                                                   std::atan2(dirY, dirX), 1.0f,
+                                                   90.0f, 280.0f, 0.22f, 3.0f,
+                                                   1.0f, 0.86f, 0.42f, 0.0f);
                                     break;
                                 }
                                 case WeaponType::Grenade:
@@ -633,6 +1116,11 @@ int main() {
                                     fireFlashTimer = FIRE_FLASH_DURATION;
                                     fireFlashDirX = dirX;
                                     fireFlashDirY = dirY;
+                                    particle_burst(particles, playerCenterX + dirX * 20.0f,
+                                                   playerCenterY + dirY * 20.0f, 6,
+                                                   std::atan2(dirY, dirX), 1.0f,
+                                                   70.0f, 220.0f, 0.24f, 3.0f,
+                                                   0.55f, 0.90f, 0.55f, 120.0f);
                                     break;
                                 case WeaponType::StickyBomb:
                                     grenade_system_throw(grenades, playerCenterX, playerCenterY,
@@ -640,6 +1128,11 @@ int main() {
                                     fireFlashTimer = FIRE_FLASH_DURATION;
                                     fireFlashDirX = dirX;
                                     fireFlashDirY = dirY;
+                                    particle_burst(particles, playerCenterX + dirX * 20.0f,
+                                                   playerCenterY + dirY * 20.0f, 6,
+                                                   std::atan2(dirY, dirX), 1.0f,
+                                                   70.0f, 220.0f, 0.24f, 3.0f,
+                                                   1.0f, 0.78f, 0.30f, 120.0f);
                                     break;
                                 case WeaponType::Whip:
                                     if (whipCooldownTimer <= 0.0f) {
@@ -661,13 +1154,116 @@ int main() {
                         }
                     }
 
+                    // Sustained LASER BEAM upgrade: fires while the trigger is held.
+                    laser.active = false;
+                    bool wantBeam = false;
+                    bool tempLaserBeam = false;
+                    if (activeWeapon == WeaponType::Bullet && input.fireHeld) {
+                        if (activeUpgrade == BulletUpgrade::Laser) {
+                            wantBeam = true;
+                        } else if (tempShotsLeft > 0 && tempUpgrade == BulletUpgrade::Laser) {
+                            wantBeam = true;
+                            tempLaserBeam = true;
+                        }
+                    }
+                    if (wantBeam) {
+                        float ldx = aimWorldX - playerCenterX;
+                        float ldy = aimWorldY - playerCenterY;
+                        float llen = std::sqrt(ldx * ldx + ldy * ldy);
+                        if (llen < 0.001f) { ldx = player.facingLeft ? -1.0f : 1.0f; ldy = 0.0f; llen = 1.0f; }
+                        ldx /= llen;
+                        ldy /= llen;
+                        float ox = playerCenterX + ldx * 20.0f;
+                        float oy = playerCenterY + ldy * 20.0f;
+                        float dist = ray_platform_distance(ox, oy, ldx, ldy, LASER_RANGE, platforms);
+                        float ex = ox + ldx * dist;
+                        float ey = oy + ldy * dist;
+                        if (getenv("PRINTFALL_TEST_LASERDBG")) {
+                            static int dbg = 0;
+                            if (++dbg % 30 == 0) {
+                                fprintf(stderr, "LASER aim=(%.1f,%.1f) mouse=(%.1f,%.1f) cam=%.1f pcen=(%.1f,%.1f) dir=(%.2f,%.2f) dist=%.1f ex=(%.1f,%.1f)\n",
+                                        aimWorldX, aimWorldY, input.mouseX, input.mouseY, cameraY,
+                                        playerCenterX, playerCenterY, ldx, ldy, dist, ex, ey);
+                            }
+                        }
+                        laser.active = true;
+                        laser.startX = ox;
+                        laser.startY = oy;
+                        laser.endX = ex;
+                        laser.endY = ey;
+                        laser.age += dt;
+
+                        laserTickTimer -= dt;
+                        if (laserTickTimer <= 0.0f) {
+                            laserTickTimer = LASER_TICK_TIME;
+                            for (int e = 0; e < MAX_ENEMIES; e++) {
+                                Enemy& enemy = enemies.enemies[e];
+                                if (!enemy.active || enemy.isBeingPrinted || enemy.friendly) continue;
+                                if (enemy.type == EnemyType::Centipede) {
+                                    if (!enemy.segmentsReady) continue;
+                                    for (int s = 0; s < enemy.segmentCount; s++) {
+                                        if (!enemy.segAlive[s]) continue;
+                                        float d2 = segment_point_dist_sq(ox, oy, ex, ey,
+                                                                         enemy.segX[s], enemy.segY[s]);
+                                        if (d2 <= 17.0f * 17.0f) {
+                                            enemy_system_damage_segment(enemy, s, LASER_TICK_DAMAGE, &explosions);
+                                            particle_burst(particles, enemy.segX[s], enemy.segY[s], 3,
+                                                           0.0f, 6.2831853f, 60.0f, 190.0f, 0.18f, 3.0f,
+                                                           0.5f, 1.0f, 0.95f, 90.0f);
+                                        }
+                                    }
+                                } else {
+                                    float ecx = enemy.x + enemy.width * 0.5f;
+                                    float ecy = enemy.y + enemy.height * 0.5f;
+                                    float rad = std::max(enemy.width, enemy.height) * 0.5f + 4.0f;
+                                    float d2 = segment_point_dist_sq(ox, oy, ex, ey, ecx, ecy);
+                                    if (d2 <= rad * rad) {
+                                        enemy_system_damage(enemy, LASER_TICK_DAMAGE, &explosions);
+                                        particle_burst(particles, ecx, ecy, 3, 0.0f, 6.2831853f,
+                                                       60.0f, 190.0f, 0.18f, 3.0f, 0.5f, 1.0f, 0.95f, 90.0f);
+                                    }
+                                }
+                            }
+                            if (phase == GamePhase::BossFight && boss.health > 0) {
+                                float brad = std::max(boss.width, boss.height) * 0.5f + 8.0f;
+                                float d2 = segment_point_dist_sq(ox, oy, ex, ey, boss.x, boss.y);
+                                if (d2 <= brad * brad) {
+                                    int dealt = boss_damage(boss, LASER_BOSS_TICK_DAMAGE);
+                                    if (dealt > 0) {
+                                        particle_burst(particles, boss.x, boss.y, 4, 0.0f, 6.2831853f,
+                                                       70.0f, 220.0f, 0.2f, 3.0f, 0.5f, 1.0f, 0.95f, 90.0f);
+                                    }
+                                }
+                            }
+                            particle_burst(particles, ex, ey, 3, 0.0f, 6.2831853f,
+                                           50.0f, 170.0f, 0.18f, 3.0f, 0.55f, 1.0f, 0.95f, 60.0f);
+                            if (tempLaserBeam) {
+                                tempShotsLeft--;
+                                if (tempShotsLeft <= 0) {
+                                    tempShotsLeft = 0;
+                                    tempUpgrade = BulletUpgrade::None;
+                                }
+                            }
+                        }
+                    } else {
+                        laserTickTimer = 0.0f;
+                        laser.age = 0.0f;
+                    }
+                    for (int i = 0; i < ARC_MAX_TARGETS; i++) {
+                        if (arcBolts[i].timer > 0.0f) {
+                            arcBolts[i].timer -= dt;
+                            if (arcBolts[i].timer < 0.0f) arcBolts[i].timer = 0.0f;
+                        }
+                    }
+
                     bullet_system_update(bullets, platforms.data(), (int)platforms.size(), dt);
                     bullet_system_update(enemyBullets, nullptr, 0, dt);
                     grenade_system_update(grenades, platforms.data(), (int)platforms.size(), enemies, dt);
                     enemy_system_update(enemies, enemyBullets, platforms.data(), (int)platforms.size(),
                                          dt, playerCenterX, playerCenterY);
-                    enemy_system_handle_bullet_hits(enemies, bullets, explosions);
+                    enemy_system_handle_bullet_hits(enemies, bullets, explosions, &particles);
                     explosion_system_update(explosions, dt);
+                    particle_system_update(particles, dt);
 
                     // Dropships: crew transports descend from space and set people
                     // down on platforms around the player.
@@ -689,16 +1285,28 @@ int main() {
                             if (pf_rand01(dropRng) > chance) continue;
                             float roll = pf_rand01(dropRng);
                             PickupType dropType;
-                            if (roll < 0.50f) {
-                                int pick = (int)(pf_rand01(dropRng) * 4.0f);
-                                if (pick > 3) pick = 3;
+                            if (dropBig && roll < 0.50f) {
+                                dropType = PickupType::SpaceChip;
+                            } else if (roll < 0.30f) {
+                                dropType = PickupType::SpaceChip;
+                            } else if (roll < 0.62f) {
+                                int pick = (int)(pf_rand01(dropRng) * 7.0f);
+                                if (pick > 6) pick = 6;
                                 dropType = (PickupType)pick;
-                            } else if (roll < 0.75f) {
+                            } else if (roll < 0.84f) {
                                 dropType = PickupType::InkBomb;
                             } else {
                                 dropType = PickupType::AegisShield;
                             }
-                            pickup_system_spawn(pickups, dropType, dropX, dropY);
+                            if (dropType == PickupType::SpaceChip) {
+                                // Mega chips hover far from platforms so they take a jump to grab.
+                                float chipX = dropX, chipY = dropY;
+                                find_chip_spawn_position(platforms, dropX, dropY, cameraY,
+                                                         (float)height, shaftWidth, &chipX, &chipY);
+                                pickup_system_spawn_floating(pickups, dropType, chipX, chipY);
+                            } else {
+                                pickup_system_spawn(pickups, dropType, dropX, dropY);
+                            }
                         }
                     }
 
@@ -719,8 +1327,13 @@ int main() {
                         } else if (collected == PickupType::AegisShield) {
                             hasShield = true;
                             snprintf(pickupBanner, sizeof(pickupBanner), "AEGIS SHIELD");
+                        } else if (collected == PickupType::SpaceChip) {
+                            credits += SPACE_CHIP_VALUE;
+                            snprintf(pickupBanner, sizeof(pickupBanner),
+                                     "SPACE CREDIT +%d", SPACE_CHIP_VALUE);
                         }
                         pickupBannerTimer = PICKUP_BANNER_TIME;
+                        audio_play(Sfx::Pickup);
                     }
 
                     // Stored ability: G detonates an Ink Bomb around the player.
@@ -841,6 +1454,19 @@ int main() {
                             boss.weakPointExposed = false;
                             boss.state = BossState::Dormant;
                             boss_spawn_death_explosions(boss, explosions);
+                            {
+                                float ar = 1.0f, ag = 0.62f, ab = 0.25f;
+                                boss_accent_color(boss.type, &ar, &ag, &ab);
+                                for (int k = 0; k < 6; k++) {
+                                    float ang = (float)k * 1.0471976f;
+                                    particle_burst(particles, boss.x + std::cos(ang) * 34.0f,
+                                                   boss.y + std::sin(ang) * 34.0f, 12, 0.0f, 6.2831853f,
+                                                   90.0f, 380.0f, 0.65f, 4.0f, ar, ag, ab, 220.0f);
+                                    particle_burst(particles, boss.x + std::cos(ang) * 24.0f,
+                                                   boss.y + std::sin(ang) * 24.0f, 6, 0.0f, 6.2831853f,
+                                                   40.0f, 160.0f, 0.85f, 5.0f, 0.58f, 0.56f, 0.64f, -30.0f);
+                                }
+                            }
                             phase = (level >= BOSS_COUNT) ? GamePhase::Victory
                                                           : GamePhase::UpgradeChoice;
                             victoryTime = 0.0f;
@@ -1365,6 +1991,7 @@ int main() {
             }
 
             if (phase == GamePhase::BossFight) {
+                boss_draw_fx(boss);
                 boss_draw_shots(boss);
             }
 
@@ -1372,36 +1999,113 @@ int main() {
                 if (!bullets.bullets[i].active) continue;
                 const Bullet& bullet = bullets.bullets[i];
 
+                float speed = std::sqrt(bullet.velocityX * bullet.velocityX +
+                                        bullet.velocityY * bullet.velocityY);
+                float dirX = speed > 0.001f ? bullet.velocityX / speed : 1.0f;
+                float dirY = speed > 0.001f ? bullet.velocityY / speed : 0.0f;
+                float angle = std::atan2(dirY, dirX);
+
                 switch (bullet.upgrade) {
                     case BulletUpgrade::Spread:
-                        renderer_draw_circle(bullet.x, bullet.y, 4.0f, 0.55f, 0.8f, 1.0f);
+                        renderer_draw_line(bullet.x - dirX * 14.0f, bullet.y - dirY * 14.0f,
+                                           bullet.x, bullet.y, 3.0f, 0.55f, 0.8f, 1.0f, 0.35f);
+                        sprite_draw_rotated(bulletSprites.spread, bullet.x, bullet.y, 2.0f, angle, false);
                         break;
-                    case BulletUpgrade::Piercing: {
-                        float speed = std::sqrt(bullet.velocityX * bullet.velocityX +
-                                                bullet.velocityY * bullet.velocityY);
-                        float dirX = speed > 0.001f ? bullet.velocityX / speed : 1.0f;
-                        float dirY = speed > 0.001f ? bullet.velocityY / speed : 0.0f;
-                        float perpX = -dirY;
-                        float perpY = dirX;
-                        renderer_draw_triangle(bullet.x + dirX * 9.0f, bullet.y + dirY * 9.0f,
-                                               bullet.x - dirX * 6.0f + perpX * 5.0f,
-                                               bullet.y - dirY * 6.0f + perpY * 5.0f,
-                                               bullet.x - dirX * 6.0f - perpX * 5.0f,
-                                               bullet.y - dirY * 6.0f - perpY * 5.0f,
-                                               0.3f, 1.0f, 0.9f);
+                    case BulletUpgrade::Piercing:
+                        renderer_draw_line(bullet.x - dirX * 20.0f, bullet.y - dirY * 20.0f,
+                                           bullet.x, bullet.y, 4.0f, 0.3f, 1.0f, 0.9f, 0.38f);
+                        renderer_draw_line(bullet.x - dirX * 10.0f, bullet.y - dirY * 10.0f,
+                                           bullet.x, bullet.y, 2.0f, 0.85f, 1.0f, 0.98f, 0.55f);
+                        sprite_draw_rotated(bulletSprites.piercing, bullet.x, bullet.y, 2.0f, angle, false);
+                        break;
+                    case BulletUpgrade::Bouncing: {
+                        renderer_draw_line(bullet.x - dirX * 12.0f, bullet.y - dirY * 12.0f,
+                                           bullet.x, bullet.y, 3.0f, 0.4f, 1.0f, 0.45f, 0.35f);
+                        sprite_draw_rotated(bulletSprites.bouncing, bullet.x, bullet.y, 2.0f,
+                                            elapsedTime * 10.0f, false);
+                        if (bullet.fxTimer > 0.0f) {
+                            float ft = clamp01(bullet.fxTimer / 0.14f);
+                            float fs = 8.0f + 14.0f * (1.0f - ft);
+                            renderer_draw_rect(bullet.x - fs * 0.5f, bullet.y - fs * 0.5f, fs, fs,
+                                               0.7f, 1.0f, 0.75f, 0.7f * ft);
+                            renderer_draw_rect(bullet.x - fs * 0.25f, bullet.y - fs * 0.25f, fs * 0.5f, fs * 0.5f,
+                                               1.0f, 1.0f, 0.9f, ft);
+                        }
                         break;
                     }
-                    case BulletUpgrade::Bouncing:
-                        renderer_draw_circle(bullet.x, bullet.y, 5.0f, 0.4f, 1.0f, 0.4f);
-                        renderer_draw_circle(bullet.x, bullet.y, 2.0f, 0.85f, 1.0f, 0.85f);
+                    case BulletUpgrade::Explosive: {
+                        float pulse = 0.5f + 0.5f * std::sin(elapsedTime * 18.0f);
+                        renderer_draw_line(bullet.x - dirX * 14.0f, bullet.y - dirY * 14.0f,
+                                           bullet.x, bullet.y, 4.0f, 1.0f, 0.55f, 0.18f, 0.40f);
+                        renderer_draw_rect(bullet.x - 12.0f - pulse * 2.0f, bullet.y - 12.0f - pulse * 2.0f,
+                                           24.0f + pulse * 4.0f, 24.0f + pulse * 4.0f,
+                                           1.0f, 0.55f, 0.15f, 0.12f);
+                        sprite_draw_rotated(bulletSprites.explosive, bullet.x, bullet.y,
+                                            2.2f + 0.25f * pulse, angle, false);
                         break;
-                    case BulletUpgrade::Explosive:
-                        renderer_draw_rect(bullet.x - 6.0f, bullet.y - 6.0f, 12.0f, 12.0f, 1.0f, 0.55f, 0.15f);
-                        renderer_draw_rect(bullet.x - 3.0f, bullet.y - 3.0f, 6.0f, 6.0f, 1.0f, 0.9f, 0.4f);
-                        break;
+                    }
                     default:
-                        renderer_draw_rect(bullet.x - 4.0f, bullet.y - 4.0f, 8.0f, 8.0f, 1.0f, 0.9f, 0.3f);
+                        renderer_draw_line(bullet.x - dirX * 10.0f, bullet.y - dirY * 10.0f,
+                                           bullet.x, bullet.y, 3.0f, 1.0f, 0.85f, 0.35f, 0.35f);
+                        sprite_draw_rotated(bulletSprites.basic, bullet.x, bullet.y, 2.0f, angle, false);
                         break;
+                }
+            }
+
+            // Pixel-art laser beam (LASER BEAM upgrade) drawn as chunky blocks.
+            if (laser.active) {
+                float ldx = laser.endX - laser.startX;
+                float ldy = laser.endY - laser.startY;
+                float llen = std::sqrt(ldx * ldx + ldy * ldy);
+                if (llen > 1.0f) {
+                    float ux = ldx / llen;
+                    float uy = ldy / llen;
+                    float nx = -uy;
+                    float ny = ux;
+                    float flicker = 0.75f + 0.25f * std::sin(elapsedTime * 60.0f);
+                    // Outer translucent sheath.
+                    renderer_draw_line(laser.startX, laser.startY, laser.endX, laser.endY,
+                                       14.0f * flicker, 0.25f, 0.85f, 1.0f, 0.28f);
+                    renderer_draw_line(laser.startX, laser.startY, laser.endX, laser.endY,
+                                       8.0f, 0.45f, 0.98f, 1.0f, 0.70f);
+                    // Stepped pixel blocks along the beam.
+                    int steps = (int)(llen / 10.0f) + 1;
+                    for (int i = 0; i <= steps; i++) {
+                        float dist = (float)i * 10.0f;
+                        if (dist > llen) dist = llen;
+                        float bx = laser.startX + ux * dist;
+                        float by = laser.startY + uy * dist;
+                        float wave = (i & 1) ? 1.0f : -1.0f;
+                        float wobble = std::sin(elapsedTime * 45.0f + (float)i * 1.9f) * 1.5f;
+                        renderer_draw_rect(std::floor(bx / 2.0f) * 2.0f - 4.0f,
+                                           std::floor(by / 2.0f) * 2.0f - 4.0f,
+                                           8.0f, 8.0f, 0.45f, 0.98f, 1.0f, 0.55f);
+                        renderer_draw_rect(std::floor(bx / 2.0f) * 2.0f - 2.0f,
+                                           std::floor(by / 2.0f) * 2.0f - 2.0f,
+                                           4.0f, 4.0f, 1.0f, 1.0f, 1.0f, 0.95f);
+                        if ((i % 3) == 0) {
+                            float ox = bx + nx * wave * (2.5f + std::fabs(wobble));
+                            float oy = by + ny * wave * (2.5f + std::fabs(wobble));
+                            renderer_draw_rect(ox - 1.0f, oy - 1.0f, 2.0f, 2.0f, 0.75f, 1.0f, 1.0f, 0.85f);
+                        }
+                    }
+                    // Muzzle burst and impact splash.
+                    renderer_draw_rect(laser.startX - 6.0f, laser.startY - 6.0f, 12.0f, 12.0f,
+                                       0.65f, 1.0f, 1.0f, 0.55f * flicker);
+                    renderer_draw_rect(laser.startX - 3.0f, laser.startY - 3.0f, 6.0f, 6.0f,
+                                       1.0f, 1.0f, 1.0f, 0.95f);
+                    float is = 7.0f + 5.0f * flicker;
+                    renderer_draw_rect(laser.endX - is, laser.endY - is, is * 2.0f, is * 2.0f,
+                                       0.45f, 0.98f, 1.0f, 0.40f);
+                    renderer_draw_rect(laser.endX - is * 0.5f, laser.endY - is * 0.5f,
+                                       is, is, 1.0f, 1.0f, 0.95f, 0.90f);
+                }
+            }
+
+            // Chain lightning bolts (ARC TASER upgrade).
+            for (int i = 0; i < ARC_MAX_TARGETS; i++) {
+                if (arcBolts[i].timer > 0.0f) {
+                    draw_pixel_lightning(arcBolts[i], elapsedTime);
                 }
             }
 
@@ -1417,22 +2121,52 @@ int main() {
                             explosion.y - blastSize * 0.5f, blastScale);
             }
 
+            // Shared pixel particles (sparks, embers, smoke, debris).
+            for (int i = 0; i < MAX_PIXEL_PARTICLES; i++) {
+                const PixelParticle& part = particles.particles[i];
+                if (part.life <= 0.0f || part.maxLife <= 0.0f) continue;
+                float a = clamp01(part.life / part.maxLife);
+                float s = std::floor(part.size * (0.45f + 0.55f * a) + 0.5f);
+                if (s < 1.0f) s = 1.0f;
+                renderer_draw_rect(part.x - s * 0.5f, part.y - s * 0.5f, s, s,
+                                   part.r, part.g, part.b, a);
+                if (s >= 4.0f) {
+                    renderer_draw_rect(part.x - s * 0.25f, part.y - s * 0.25f, s * 0.5f, s * 0.5f,
+                                       1.0f, 1.0f, 1.0f, 0.8f * a);
+                }
+            }
+
             for (int i = 0; i < MAX_BULLETS; i++) {
                 if (!enemyBullets.bullets[i].active) continue;
                 const Bullet& bullet = enemyBullets.bullets[i];
-                renderer_draw_rect(bullet.x - ENEMY_BULLET_SIZE * 0.5f, bullet.y - ENEMY_BULLET_SIZE * 0.5f,
-                                    ENEMY_BULLET_SIZE, ENEMY_BULLET_SIZE, 0.9f, 0.2f, 0.9f);
+                float espeed = std::sqrt(bullet.velocityX * bullet.velocityX +
+                                         bullet.velocityY * bullet.velocityY);
+                if (espeed > 0.001f) {
+                    float ex = bullet.velocityX / espeed;
+                    float ey = bullet.velocityY / espeed;
+                    renderer_draw_line(bullet.x - ex * 14.0f, bullet.y - ey * 14.0f,
+                                       bullet.x, bullet.y, 3.0f, 0.9f, 0.2f, 0.9f, 0.35f);
+                }
+                renderer_draw_rect(bullet.x - 9.0f, bullet.y - 9.0f, 18.0f, 18.0f,
+                                   0.9f, 0.2f, 0.9f, 0.12f);
+                sprite_draw_rotated(bulletSprites.enemyOrb, bullet.x, bullet.y, 2.0f,
+                                    elapsedTime * 4.0f + bullet.x * 0.02f, false);
             }
 
             for (int i = 0; i < MAX_GRENADES; i++) {
                 if (!grenades.grenades[i].active) continue;
                 const Grenade& grenade = grenades.grenades[i];
                 if (grenade.sticky) {
-                    renderer_draw_rect(grenade.x - GRENADE_SIZE * 0.5f, grenade.y - GRENADE_SIZE * 0.5f,
-                                        GRENADE_SIZE, GRENADE_SIZE, 0.8f, 0.6f, 0.1f);
+                    float pulse = 0.5f + 0.5f * std::sin(elapsedTime * 14.0f);
+                    renderer_draw_rect(grenade.x - 14.0f, grenade.y - 14.0f, 28.0f, 28.0f,
+                                       1.0f, 0.75f, 0.2f, 0.15f + 0.15f * pulse);
+                    sprite_draw(bulletSprites.grenade, grenade.x - 12.0f, grenade.y - 12.0f, 2.0f);
+                    renderer_draw_rect(grenade.x - 3.0f, grenade.y - 3.0f, 6.0f, 6.0f,
+                                       1.0f, 0.95f, 0.5f, 0.5f + 0.5f * pulse);
                 } else {
-                    renderer_draw_rect(grenade.x - GRENADE_SIZE * 0.5f, grenade.y - GRENADE_SIZE * 0.5f,
-                                        GRENADE_SIZE, GRENADE_SIZE, 0.3f, 0.5f, 0.3f);
+                    renderer_draw_rect(grenade.x - 14.0f, grenade.y - 14.0f, 28.0f, 28.0f,
+                                       0.4f, 0.95f, 0.5f, 0.14f);
+                    sprite_draw(bulletSprites.grenade, grenade.x - 12.0f, grenade.y - 12.0f, 2.0f);
                 }
             }
 
@@ -1521,6 +2255,9 @@ int main() {
                     case EnemyType::Turret: enemyTexture = &turretTexture; break;
                     case EnemyType::Centipede: enemyTexture = &centipedeHeadTexture; break;
                     case EnemyType::Humanoid: enemyTexture = &humanoidFoe.frames[0]; break;
+                    case EnemyType::Charger: enemyTexture = &chargerTexture; break;
+                    case EnemyType::Bomber:  enemyTexture = &bomberTexture;  break;
+                    case EnemyType::Warden:  enemyTexture = &wardenTexture;  break;
                 }
 
                 // Humanoids animate: 4-frame run cycle on the ground, a stride
@@ -1542,7 +2279,8 @@ int main() {
 
                 float drawX = enemy.x + enemy.width * 0.5f - enemySpriteSize * 0.5f;
                 float drawY = enemy.y;
-                if (enemy.type == EnemyType::Flyer) {
+                if (enemy.type == EnemyType::Flyer || enemy.type == EnemyType::Bomber ||
+                    enemy.type == EnemyType::Warden) {
                     drawY = enemy.y + (enemy.height - enemySpriteSize) * 0.5f;
                 } else {
                     drawY = enemy.y + enemy.height - enemySpriteSize;
@@ -1566,6 +2304,21 @@ int main() {
                 bool flipSprite = enemy.type == EnemyType::Humanoid
                                       ? enemy.facingX < 0.0f
                                       : enemy.velocityX < 0.0f;
+                // Warden energy shield: pulsing cyan bubble with orbiting pixel studs.
+                if (enemy.type == EnemyType::Warden && enemy.shield > 0) {
+                    float cx = enemy.x + enemy.width * 0.5f;
+                    float cy = enemy.y + enemy.height * 0.5f;
+                    float pulse = 0.5f + 0.5f * std::sin(elapsedTime * 6.0f + enemy.x * 0.05f);
+                    renderer_draw_circle(cx, cy, 33.0f + pulse * 3.0f, 0.3f, 0.9f, 1.0f, 0.16f + 0.08f * pulse);
+                    renderer_draw_circle(cx, cy, 33.0f + pulse * 3.0f, 0.5f, 1.0f, 1.0f, 0.35f);
+                    for (int k = 0; k < 8; k++) {
+                        float ang = elapsedTime * 1.4f + (float)k * 0.785398f;
+                        float sx = cx + std::cos(ang) * (31.0f + pulse * 2.0f);
+                        float sy = cy + std::sin(ang) * (31.0f + pulse * 2.0f);
+                        renderer_draw_rect(sx - 2.0f, sy - 2.0f, 4.0f, 4.0f, 0.7f, 1.0f, 1.0f, 0.9f);
+                    }
+                }
+
                 sprite_draw(*enemyTexture, drawX, drawY, ENEMY_SPRITE_SCALE, flipSprite);
 
                 // Friendly settlers get a little pixel heart floating overhead.
@@ -1733,15 +2486,23 @@ int main() {
                 float fr = 1.0f;
                 float fg = activeWeapon == WeaponType::Bullet ? 0.9f : 0.55f;
                 float fb = activeWeapon == WeaponType::Bullet ? 0.45f : 0.2f;
-                renderer_draw_circle(muzzleX, muzzleY, 13.0f * t, fr, fg, fb, 0.45f * t);
-                renderer_draw_circle(muzzleX, muzzleY, 7.0f * t, 1.0f, 1.0f, 0.85f, 0.95f * t);
-                float spike = 12.0f * t;
-                renderer_draw_line(muzzleX - spike, muzzleY, muzzleX + spike, muzzleY, 3.0f, fr, fg, fb, 0.8f * t);
-                renderer_draw_line(muzzleX, muzzleY - spike, muzzleX, muzzleY + spike, 3.0f, fr, fg, fb, 0.8f * t);
-                // Recoil streak along the shot direction.
-                renderer_draw_line(muzzleX, muzzleY,
-                                   muzzleX + fireFlashDirX * 10.0f,
-                                   muzzleY + fireFlashDirY * 10.0f, 4.0f, fr, fg, fb, 0.7f * t);
+                float perpX = -fireFlashDirY;
+                float perpY = fireFlashDirX;
+                // Chunky pixel muzzle burst: core square + four petal blocks.
+                float core = std::floor(4.0f + 8.0f * t);
+                renderer_draw_rect(muzzleX - core * 0.5f, muzzleY - core * 0.5f, core, core,
+                                   1.0f, 1.0f, 0.88f, 0.95f * t);
+                float petal = std::floor(3.0f + 5.0f * t);
+                for (int k = 0; k < 4; k++) {
+                    float ox = (k == 0) ? fireFlashDirX * 11.0f : (k == 1) ? -fireFlashDirX * 6.0f
+                              : (k == 2) ? perpX * 8.0f : -perpX * 8.0f;
+                    float oy = (k == 0) ? fireFlashDirY * 11.0f : (k == 1) ? -fireFlashDirY * 6.0f
+                              : (k == 2) ? perpY * 8.0f : -perpY * 8.0f;
+                    float px = std::floor((muzzleX + ox) / 2.0f) * 2.0f;
+                    float py = std::floor((muzzleY + oy) / 2.0f) * 2.0f;
+                    renderer_draw_rect(px - petal * 0.5f, py - petal * 0.5f, petal, petal,
+                                       fr, fg, fb, 0.85f * t);
+                }
             }
 
             // Aegis Shield bubble around the player while a charge is held.
@@ -1783,7 +2544,7 @@ int main() {
                 climbProgress = 1.0f;
             }
             draw_hud(playerHealth, level, climbProgress, activeWeapon, activeUpgrade,
-                     tempUpgrade, tempShotsLeft, bombCharges, hasShield,
+                     tempUpgrade, tempShotsLeft, bombCharges, hasShield, credits,
                      boss, phase, width, height);
 
             // Pickup / ability banner.
@@ -1794,7 +2555,7 @@ int main() {
             }
 
             if (phase == GamePhase::UpgradeChoice) {
-                draw_upgrade_choices(activeUpgrade, upgradeIcons, width, height);
+                draw_upgrade_choices(activeUpgrade, upgradeIcons, width, height, elapsedTime);
             } else if (phase == GamePhase::Victory) {
                 ending_draw(victoryTime, width, height);
             }
@@ -1820,6 +2581,7 @@ int main() {
         if (!shouldRestart) break;
     }
 
+    audio_shutdown();
     platform_destroy_window(window);
     return 0;
 }

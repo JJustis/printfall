@@ -25,6 +25,7 @@
 static const int BOSS_COUNT = 7;
 static const int MAX_BOSS_SHOTS = 56;
 static const int MAX_BOSS_HAZARDS = 8;
+static const int MAX_BOSS_FX = 256;
 
 enum class BossType : int {
     PrinterCore = 0,
@@ -76,6 +77,19 @@ struct BossShot {
     float spin;
     float spinSpeed;
     int damage;
+    float r, g, b;
+};
+
+// A small square pixel particle (sparks, embers, smoke, ink drips) emitted by
+// the boss machines.  Lives in the Boss so every update/draw stays decoupled
+// from the game-loop particle system.
+struct BossFxParticle {
+    float x, y;
+    float velocityX, velocityY;
+    float life;
+    float maxLife;
+    float size;
+    float gravity;
     float r, g, b;
 };
 
@@ -146,6 +160,9 @@ struct Boss {
 
     BossShot shots[MAX_BOSS_SHOTS];
     BossHazard hazards[MAX_BOSS_HAZARDS];
+    BossFxParticle fx[MAX_BOSS_FX];
+    int fxCursor;
+    float fxTimer;
 };
 
 BossType boss_type_for_level(int level);
@@ -187,3 +204,8 @@ void boss_spawn_death_explosions(const Boss& boss, ExplosionSystem& explosions);
 // the printer sprites) and any boss projectiles.
 void boss_draw(const Boss& boss);
 void boss_draw_shots(const Boss& boss);
+
+// Draws the boss's pixel particle effects (sparks, embers, smoke, ink drips).
+// Call after drawing the boss body / shots (also for THE PRINTER, whose body
+// is drawn by main.cpp).
+void boss_draw_fx(const Boss& boss);

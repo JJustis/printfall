@@ -13,6 +13,7 @@ g++ -std=c++17 -Wall -Wextra \
     src/game/sprite.cpp \
     src/game/player_sprites.cpp \
     src/game/bullet.cpp \
+    src/game/bullet_sprites.cpp \
     src/game/effects.cpp \
     src/game/enemy.cpp \
     src/game/boss.cpp \
@@ -25,8 +26,9 @@ g++ -std=c++17 -Wall -Wextra \
     src/game/tile.cpp \
     src/game/printer.cpp \
     src/game/printer_sprite.cpp \
+    src/game/audio.cpp \
     src/game/checkpoint.cpp \
     src/game/checkpoint_sprites.cpp \
     src/platform/linux/platform_linux.cpp \
-    -lX11 -lGL \
+    -lX11 -lGL -lpulse-simple -lpulse -pthread \
     -o build/printfall

@@ -256,6 +256,15 @@ void dropship_draw(const DropshipSystem& system, float elapsedTime,
         if (s > 0.6f) {
             float glowA = clampf((s - 0.6f) / 1.4f, 0.0f, 1.0f);
             renderer_draw_circle(x, y + 2.0f * s, 24.0f * s, accentR, accentG, accentB, 0.08f * glowA);
+            // Antigrav hover glow pulsing under the belly strip.
+            float hover = 0.72f + 0.28f * std::sin(elapsedTime * 18.0f + ship.glowPhase);
+            renderer_draw_circle(x + 1.0f * s, y + 8.4f * s, 16.0f * s, accentR, accentG, accentB,
+                                 0.12f * glowA * hover);
+            for (int k = -1; k <= 1; k++) {
+                renderer_draw_rect(x + (1.0f + (float)k * 6.0f) * s - 2.0f * s, y + 8.8f * s,
+                                   4.0f * s, 2.0f * s, accentR, accentG, accentB,
+                                   (0.30f + 0.40f * hover) * glowA);
+            }
         }
 
         // Warp-in twinkle: the ship "resolves" out of a background star.
@@ -271,7 +280,7 @@ void dropship_draw(const DropshipSystem& system, float elapsedTime,
 
         // Release beam: pixel column that flickers down to the platform top.
         if (ship.state == DropshipState::Hovering && ship.delivered) {
-            float beamTop = y + 9.0f * s;
+            float beamTop = y + 8.0f * s;
             float beamBottom = ship.platformY;
             float span = beamBottom - beamTop;
             if (span > 4.0f) {
@@ -295,12 +304,12 @@ void dropship_draw(const DropshipSystem& system, float elapsedTime,
             }
         }
 
-        // Engine flame behind the tail (grid x~1.5,y~12 -> rear of the hull).
+        // Ion thruster flame out of the rear nozzle (grid ~(2,12.5)).
         float flick = 0.72f + 0.28f * std::sin(elapsedTime * 34.0f + ship.glowPhase);
         float thrust = (ship.state == DropshipState::Hovering) ? 0.75f : 1.35f;
         float fs = s * thrust * flick;
         float back = ship.facingLeft ? 1.0f : -1.0f; // +x is behind the ship if it faces left
-        float ex = x + back * 15.5f * s;
+        float ex = x + back * 16.0f * s;
         float ey = y + 1.5f * s;
         renderer_draw_circle(ex, ey, 7.5f * fs, 1.0f, 0.42f, 0.14f, 0.55f);
         renderer_draw_circle(ex + back * 4.0f * fs, ey, 4.5f * fs, 1.0f, 0.80f, 0.35f, 0.9f);

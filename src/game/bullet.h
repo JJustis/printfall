@@ -8,6 +8,9 @@ enum class BulletUpgrade : int {
     Piercing,   // passes through several enemies
     Bouncing,   // ricochets off solid platforms
     Explosive,  // detonates on enemy contact for splash damage
+    MultiGrenade, // fires a three-shell grenade volley
+    Laser,      // sustained piercing energy beam while fire is held
+    Arc,        // chain lightning that jumps between up to three foes
     Count,      // sentinel for cycling, not a real upgrade
 };
 
@@ -23,6 +26,9 @@ inline const char* bullet_upgrade_name(BulletUpgrade upgrade) {
         case BulletUpgrade::Piercing:  return "PIERCING";
         case BulletUpgrade::Bouncing:  return "BOUNCING";
         case BulletUpgrade::Explosive: return "EXPLOSIVE";
+        case BulletUpgrade::MultiGrenade: return "MULTI-LAUNCHER";
+        case BulletUpgrade::Laser:     return "LASER BEAM";
+        case BulletUpgrade::Arc:       return "ARC TASER";
         default:                       return "BASIC";
     }
 }
@@ -33,6 +39,9 @@ inline const char* bullet_upgrade_description(BulletUpgrade upgrade) {
         case BulletUpgrade::Piercing:  return "PASSES 3 FOES";
         case BulletUpgrade::Bouncing:  return "RICOCHETS";
         case BulletUpgrade::Explosive: return "SPLASH DAMAGE";
+        case BulletUpgrade::MultiGrenade: return "3-SHELL VOLLEY";
+        case BulletUpgrade::Laser:     return "HOLD TO BURN";
+        case BulletUpgrade::Arc:       return "JUMPS 3 FOES";
         default:                       return "";
     }
 }
@@ -46,6 +55,7 @@ struct Bullet {
     int damage;
     int pierceLeft;          // Piercing: enemies it can still pass through
     int bouncesLeft;         // Bouncing: platform bounces remaining
+    float fxTimer;           // >0 while a bounce/impact spark burst should show
     unsigned int hitMask;    // bit i set once enemy i has been damaged by this bullet
 };
 

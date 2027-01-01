@@ -1,7 +1,9 @@
 #include "printer.h"
+#include "audio.h"
 
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 
 static const float PRINTER_SWEEP_SPEED = 90.0f;       // pixels per second, horizontal sweep
 static const float PRINTER_SCREEN_MARGIN = 60.0f;      // margin to keep printer head on-screen while sweeping
@@ -22,7 +24,7 @@ Printer printer_create(float startX, float startWorldY) {
     printer.nextPrintWorldY = startWorldY;
     printer.printInterval = PRINT_INTERVAL;
     printer.printTimer = PRINT_INTERVAL;
-    printer.enemySpawnTimer = ENEMY_SPAWN_INTERVAL;
+    printer.enemySpawnTimer = getenv("PRINTFALL_TEST_FOE") ? 0.6f : ENEMY_SPAWN_INTERVAL;
     printer.bobTime = 0.0f;
     printer.printingEnemy = nullptr;
     printer.printingElapsed = 0.0f;
@@ -122,6 +124,7 @@ static void begin_pending_platform(Printer& printer, float shaftWidth, int level
     printer.pendingPlatform = platform;
     printer.hasPendingPlatform = true;
     printer.printProgress = 0.0f;
+    audio_play(Sfx::Printer, 0.8f);
 }
 
 void printer_update(Printer& printer, std::vector<Platform>& platforms, EnemySystem& enemies,
@@ -184,19 +187,55 @@ void printer_update(Printer& printer, std::vector<Platform>& platforms, EnemySys
             float spawnY = nozzleWorldY + 4.0f;
 
             static const bool forceCentipede = getenv("PRINTFALL_TEST_CENTIPEDE") != nullptr;
+            static const char* forceFoe = getenv("PRINTFALL_TEST_FOE");
             // The multi-section mekacentipede becomes more common deeper in the climb.
             int centipedeChance = 12 + (level - 1) * 3;
             if (centipedeChance > 30) centipedeChance = 30;
             if (forceCentipede) centipedeChance = 100;
             int roll = rand() % 100;
-            if (roll < centipedeChance) {
+
+            // Higher-level specialists unlock deeper in the climb.
+            int chargerChance = (level >= 2) ? 12 + (level - 2) * 4 : 0;
+            if (chargerChance > 24) chargerChance = 24;
+            int bomberChance = (level >= 3) ? 12 + (level - 3) * 4 : 0;
+            if (bomberChance > 24) bomberChance = 24;
+            int wardenChance = (level >= 4) ? 10 + (level - 4) * 5 : 0;
+            if (wardenChance > 25) wardenChance = 25;
+
+            int forced = 0; // 0 none, 1 charger, 2 bomber, 3 warden
+            if (forceFoe) {
+                if (strcmp(forceFoe, "charger") == 0) forced = 1;
+                else if (strcmp(forceFoe, "bomber") == 0) forced = 2;
+                else if (strcmp(forceFoe, "warden") == 0) forced = 3;
+            }
+
+            float patrolMin = spawnX - 120.0f;
+            float patrolMax = spawnX + 120.0f;
+            if (patrolMin < 24.0f) patrolMin = 24.0f;
+            if (patrolMax > shaftWidth - 24.0f) patrolMax = shaftWidth - 24.0f;
+            if (patrolMax - patrolMin < 60.0f) {
+                patrolMin = 24.0f;
+                patrolMax = shaftWidth - 24.0f;
+            }
+
+            int foeRoll = forced ? 0 : rand() % 100;
+            if (forced == 1 || (!forceFoe && roll >= centipedeChance && foeRoll < chargerChance)) {
+                enemy_system_spawn_charger(enemies, spawnX, spawnY, patrolMin, patrolMax, enemyHealth * 2);
+            } else if (forced == 2 || (!forceFoe && roll >= centipedeChance && foeRoll < chargerChance + bomberChance)) {
+                enemy_system_spawn_bomber(enemies, spawnX, spawnY, patrolMin, patrolMax, enemyHealth + 5);
+            } else if (forced == 3 || (!forceFoe && roll >= centipedeChance && foeRoll < chargerChance + bomberChance + wardenChance)) {
+                int wardenShield = 20 + (level - 4) * 10;
+                if (wardenShield < 20) wardenShield = 20;
+                enemy_system_spawn_warden(enemies, spawnX, spawnY, patrolMin, patrolMax,
+                                           enemyHealth + 10, wardenShield);
+            } else if (roll < centipedeChance) {
                 int sectionHealth = 20 + (level - 1) * 6;
                 int segments = 5 + ((level - 1) % 3);
                 if (segments > 7) segments = 7;
                 enemy_system_spawn_centipede(enemies, spawnX, spawnY, 24.0f, shaftWidth - 24.0f,
                                              sectionHealth, segments);
             } else {
-                int kind = (roll - centipedeChance) % 3;
+                int kind = rand() % 3;
                 if (kind == 0) {
                     enemy_system_spawn_walker(enemies, spawnX, spawnY, spawnX - 100.0f, spawnX + 100.0f, enemyHealth);
                 } else if (kind == 1) {
@@ -208,6 +247,7 @@ void printer_update(Printer& printer, std::vector<Platform>& platforms, EnemySys
 
             printer.printingEnemy = enemy_system_get_last_spawned(enemies);
             printer.printingElapsed = 0.0f;
+            audio_play(Sfx::Printer);
         }
     }
 }

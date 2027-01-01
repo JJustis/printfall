@@ -1,4 +1,5 @@
 #include "player.h"
+#include "audio.h"
 
 #include <cmath>
 
@@ -315,6 +316,7 @@ void player_update(Player& player, const InputState& input,
             player.onGround = true;
             player.timeSinceGrounded = 0.0f;
             player.hasDoubleJumpAvailable = true;
+            audio_play(Sfx::Jump, 0.8f);
         } else if (letGo) {
             player.isLedgeGrabbing = false;
         } else {
@@ -387,15 +389,18 @@ void player_update(Player& player, const InputState& input,
             player.jumpBufferTimer = 0.0f;
             player.onGround = false;
             player.timeSinceGrounded = COYOTE_TIME + 1.0f;
+            audio_play(Sfx::WallKick);
         } else if (canGroundJump) {
             player.velocityY = JUMP_VELOCITY;
             player.jumpBufferTimer = 0.0f;
             player.timeSinceGrounded = COYOTE_TIME + 1.0f;
             player.onGround = false;
+            audio_play(Sfx::Jump);
         } else if (player.hasDoubleJumpAvailable) {
             player.velocityY = JUMP_VELOCITY;
             player.jumpBufferTimer = 0.0f;
             player.hasDoubleJumpAvailable = false;
+            audio_play(Sfx::Jump, 0.85f);
         }
     }
 

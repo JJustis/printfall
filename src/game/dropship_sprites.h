@@ -2,8 +2,11 @@
 
 #include "sprite.h"
 
-// Pixel-art crew transport (36x24 grid, drawn at 2x = 72x48): a human-built
-// military dropship with a tail fin, twin-pane cockpit, armored hull, hazard
-// stripe, swept wing, rear engine and landing skids. Two liveries: friendly
-// rescue transport (cyan stripes) and hostile gunship (red/orange stripes).
+// Pixel-art futuristic crew transport (36x24 grid, drawn at 2x = 72x48): a
+// sleek void-skiff hover craft, not a shuttle. Swept tail fin and ventral
+// stabiliser, smooth violet alloy hull with a white sheen, glowing bubble
+// canopy, ion thruster nozzle at the rear, antenna beacon, a bright energy
+// seam along the flank and an antigrav hover strip under the belly.
+// Two liveries: friendly rescue skiff (cyan energy) and hostile raider
+// (red/gold energy strips, same hull).
 SpriteTexture dropship_sprite_create(bool hostile);

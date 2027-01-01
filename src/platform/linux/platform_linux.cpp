@@ -186,6 +186,9 @@ bool platform_pump_events(PlatformWindow* pw) {
                     case XK_2:
                     case XK_3:
                     case XK_4:
+                    case XK_5:
+                    case XK_6:
+                    case XK_7:
                         if (isPressed) {
                             pw->input.numberPressed = (int)(keysym - XK_1) + 1;
                         }
@@ -202,6 +205,12 @@ bool platform_pump_events(PlatformWindow* pw) {
             case ButtonPress:
                 if (event.xbutton.button == Button1) {
                     pw->input.firePressed = true;
+                    pw->input.fireHeld = true;
+                }
+                break;
+            case ButtonRelease:
+                if (event.xbutton.button == Button1) {
+                    pw->input.fireHeld = false;
                 }
                 break;
             default:

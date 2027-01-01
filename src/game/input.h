@@ -6,6 +6,7 @@ struct InputState {
     bool jump;          // Space key, held state
     bool jumpPressed;   // true only on the frame Space was first pressed (for double jump detection)
     bool firePressed;   // true only on the frame left mouse button was first clicked
+    bool fireHeld;      // true while the left mouse button is held down
     bool weaponCyclePressed; // true only on the frame E was first pressed
     bool upgradeCyclePressed; // true only on the frame Q was first pressed
     bool abilityPressed; // true only on the frame G was first pressed (use stored ability)

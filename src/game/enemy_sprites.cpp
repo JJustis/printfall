@@ -467,6 +467,91 @@ static const char* const CENTIPEDE_TAIL_ROWS[ENEMY_SPRITE_SIZE] = {
     "........................",
 };
 
+// Higher-level foes: heavy ram, hovering dive-bomber and shielded orb cannon.
+// clang-format off
+static const char* CHARGER_ROWS[ENEMY_SPRITE_SIZE] = {
+    "........................",
+    "........................",
+    ".....oooooooooo.........",
+    "....ohhllllllmmo........",
+    "...ohllmmmmmmmmmo.......",
+    "...olmoPPPPPPomdo.......",
+    "...oldomoLHLHmodo.......",
+    "...oldommmmmmmodo.......",
+    "...ohdmoOYYYYOmodo......",
+    "...ohdmoYeeeYmoddo......",
+    "...olldmoOYYOmoddlo.....",
+    "...olllmmmmmmmddllo.....",
+    "..ooDhhllllllllldoo.....",
+    "..oDDmmmmmmmmmmmddo.....",
+    "..oDDmoooommmmoooodo....",
+    "..oDDmoDdommdoDooodoo...",
+    "..oDDmoDdommdoDoHHLLo...",
+    "..oDDmoDdommdoDohLLmmo..",
+    "..oDDmoDdommdoDoommmmo..",
+    "..ooDoooooDoooooohLLLo..",
+    "..oYomoYYomoYYoYommmmo..",
+    "..oooooooooooooooooooo..",
+    "..ohdmodmodmodmodmoddo..",
+    "..oooooooooooooooooooo..",
+};
+
+static const char* BOMBER_ROWS[ENEMY_SPRITE_SIZE] = {
+    "........................",
+    "........................",
+    "........................",
+    "....ooo..........ooo....",
+    "...ohllo........ollho...",
+    "...ommlo........olmmo...",
+    "..ooomlooooooooooomloo..",
+    ".ohllllmmmmmmmmmmllllho.",
+    "oPLmmhhllllllllllhhmmLPo",
+    "oPPoooommmmmmmmmmoooooPo",
+    ".oo.oommddddddddmmoo.oo.",
+    "....oomdommooommdmoo....",
+    "....oomdomYccYmdomo.....",
+    "....oomdomccCbmdmoo.....",
+    "....oomdoommmmodmo......",
+    ".....ooooodddddooo......",
+    ".......oodddddoo........",
+    ".......ooYoooYoo........",
+    "........oOo.oOo.........",
+    "........oYo.oYo.........",
+    ".........o...o..........",
+    "........................",
+    "........................",
+    "........................",
+};
+
+static const char* WARDEN_ROWS[ENEMY_SPRITE_SIZE] = {
+    "........................",
+    "........................",
+    ".......oooooooooo.......",
+    ".....oohhllllllhhoo.....",
+    "....ohllmmmmmmmmllho....",
+    "...ohlmPPYYYYYYPPmlho...",
+    "..ohlmPYYooooooYYPmlho..",
+    "..ohmmPYooHHHHooYPmmho..",
+    "..omlmPooHllllHooPmlmo..",
+    "..omlmPooHleeeHooPmlmo..",
+    "..omlmPooHleeEHooPmlmo..",
+    "..omlmPooHleeeHooPmlmo..",
+    "..omlmPooHllllHooPmlmo..",
+    "..ohmmPYooHHHHooYPmmho..",
+    "..ohlmPYYooooooYYPmlho..",
+    "...ohlmPPYYYYYYPPmlho...",
+    "....ohllmmmmmmmmllho....",
+    ".....oohhllllllhhoo.....",
+    ".......oooooooooo.......",
+    "......om.o....o.mo......",
+    ".....ommo......ommo.....",
+    ".....oOo........oOo.....",
+    "......o..........o......",
+    "........................",
+};
+
+// clang-format on
+
 static Pixel char_to_color(char c) {
     switch (c) {
         case 'o': return COL_OUTLINE;
@@ -505,6 +590,9 @@ static const char* const* rows_for_type(EnemyType type) {
         case EnemyType::Turret: return TURRET_ROWS;
         case EnemyType::Centipede: return CENTIPEDE_HEAD_ROWS;
         case EnemyType::Humanoid: return HUMANOID_TROOPER_FRAMES[0];
+        case EnemyType::Charger: return CHARGER_ROWS;
+        case EnemyType::Bomber:  return BOMBER_ROWS;
+        case EnemyType::Warden:  return WARDEN_ROWS;
     }
     return WALKER_ROWS;
 }

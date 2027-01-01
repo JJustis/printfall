@@ -1,5 +1,6 @@
 #include "effects.h"
 
+#include <cmath>
 #include <cstring>
 #include <vector>
 
@@ -259,6 +260,66 @@ void explosion_system_spawn(ExplosionSystem& system, float x, float y, float rad
     explosion.timer = EXPLOSION_DURATION;
     explosion.duration = EXPLOSION_DURATION;
     system.explosions.push_back(explosion);
+}
+
+ParticleSystem particle_system_create() {
+    ParticleSystem system = {};
+    for (int i = 0; i < MAX_PIXEL_PARTICLES; i++) {
+        system.particles[i].life = 0.0f;
+        system.particles[i].maxLife = 0.0f;
+    }
+    return system;
+}
+
+void particle_spawn(ParticleSystem& system, float x, float y, float velocityX, float velocityY,
+                    float life, float size, float r, float g, float b, float gravity) {
+    PixelParticle& p = system.particles[system.cursor];
+    system.cursor = (system.cursor + 1) % MAX_PIXEL_PARTICLES;
+    p.x = x;
+    p.y = y;
+    p.velocityX = velocityX;
+    p.velocityY = velocityY;
+    p.life = life;
+    p.maxLife = life;
+    p.size = size;
+    p.gravity = gravity;
+    p.r = r;
+    p.g = g;
+    p.b = b;
+}
+
+void particle_burst(ParticleSystem& system, float x, float y, int count, float baseAngle,
+                    float cone, float speedMin, float speedMax, float life, float size,
+                    float r, float g, float b, float gravity) {
+    for (int i = 0; i < count; i++) {
+        float h1 = std::sin((float)i * 12.9898f + x * 0.137f + y * 0.071f) * 43758.5453f;
+        h1 -= std::floor(h1);
+        float h2 = std::sin((float)i * 78.233f + x * 0.053f + y * 0.191f) * 24634.6345f;
+        h2 -= std::floor(h2);
+        float angle;
+        if (count == 1) {
+            angle = baseAngle + (h1 - 0.5f) * cone;
+        } else {
+            angle = baseAngle - cone * 0.5f + cone * ((float)i + 0.5f) / (float)count;
+            angle += (h1 - 0.5f) * cone / (float)count;
+        }
+        float speed = speedMin + (speedMax - speedMin) * h2;
+        float jitterLife = life * (0.7f + 0.3f * h1);
+        particle_spawn(system, x, y, std::cos(angle) * speed, std::sin(angle) * speed,
+                       jitterLife, size, r, g, b, gravity);
+    }
+}
+
+void particle_system_update(ParticleSystem& system, float deltaTime) {
+    for (int i = 0; i < MAX_PIXEL_PARTICLES; i++) {
+        PixelParticle& p = system.particles[i];
+        if (p.life <= 0.0f) continue;
+        p.velocityY += p.gravity * deltaTime;
+        p.x += p.velocityX * deltaTime;
+        p.y += p.velocityY * deltaTime;
+        p.life -= deltaTime;
+        if (p.life < 0.0f) p.life = 0.0f;
+    }
 }
 
 void explosion_system_update(ExplosionSystem& system, float deltaTime) {

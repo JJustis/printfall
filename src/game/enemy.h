@@ -16,6 +16,9 @@ enum class EnemyType : int {
     Turret,  // stationary, periodically fires bullets at the player
     Centipede, // multi-section flying mech: chain of separately destructible parts
     Humanoid,  // dropship-delivered person: friendly settler or hostile void trooper
+    Charger,   // heavy ground ram: rushes the player when they get close
+    Bomber,    // hovering dive-bomber: periodically swoops at the player
+    Warden,    // shielded orb cannon: fires radial bursts behind an energy shield
 };
 
 struct Enemy {
@@ -26,6 +29,7 @@ struct Enemy {
     bool onGround; // walker/turret: resting on a platform
     float groundConveyorX; // tractor belt speed under the enemy (px/s), 0 = none
     int health;
+    int shield;          // warden: energy shield points absorbed before health
     bool active;
     float hitFlashTimer; // brief white flash when hit
     float patrolMinX, patrolMaxX;
@@ -67,6 +71,12 @@ void enemy_system_spawn_walker(EnemySystem& system, float x, float y, float patr
 void enemy_system_spawn_flyer(EnemySystem& system, float x, float y, float patrolMinX, float patrolMaxX,
                                int health = 30);
 void enemy_system_spawn_turret(EnemySystem& system, float x, float y, int health = 30);
+void enemy_system_spawn_charger(EnemySystem& system, float x, float y, float patrolMinX,
+                                 float patrolMaxX, int health = 60);
+void enemy_system_spawn_bomber(EnemySystem& system, float x, float y, float patrolMinX,
+                                float patrolMaxX, int health = 45);
+void enemy_system_spawn_warden(EnemySystem& system, float x, float y, float patrolMinX,
+                                float patrolMaxX, int health = 45, int shield = 30);
 void enemy_system_spawn_centipede(EnemySystem& system, float x, float y, float patrolMinX,
                                    float patrolMaxX, int segmentHealth = 20, int segments = 7);
 
@@ -91,8 +101,10 @@ void enemy_system_update(EnemySystem& system, BulletSystem& enemyBullets,
 // Checks bullets against enemies, applies damage according to each bullet's
 // upgrade (piercing passes through, explosive detonates for splash damage),
 // deactivates spent bullets and dead enemies.
+struct ParticleSystem;
 void enemy_system_handle_bullet_hits(EnemySystem& system, BulletSystem& bullets,
-                                      ExplosionSystem& explosions);
+                                      ExplosionSystem& explosions,
+                                      ParticleSystem* particles = nullptr);
 
 // Shared damage helpers so whips, grenades and blasts treat centipede
 // sections consistently with bullets (a section can be destroyed on its own).

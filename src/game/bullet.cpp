@@ -35,6 +35,7 @@ void bullet_system_spawn(BulletSystem& system, float x, float y, float velocityX
         bullet.damage = damage;
         bullet.pierceLeft = (upgrade == BulletUpgrade::Piercing) ? PIERCING_PASSES : 0;
         bullet.bouncesLeft = (upgrade == BulletUpgrade::Bouncing) ? BOUNCING_BOUNCES : 0;
+        bullet.fxTimer = 0.0f;
         bullet.hitMask = 0;
 
         if (upgrade == BulletUpgrade::Piercing) bullet.lifetime = PIERCING_LIFETIME;
@@ -62,6 +63,10 @@ void bullet_system_update(BulletSystem& system, const Platform* platforms, int p
         bullet.x += bullet.velocityX * deltaTime;
         bullet.y += bullet.velocityY * deltaTime;
         bullet.lifetime -= deltaTime;
+        if (bullet.fxTimer > 0.0f) {
+            bullet.fxTimer -= deltaTime;
+            if (bullet.fxTimer < 0.0f) bullet.fxTimer = 0.0f;
+        }
 
         if (bullet.lifetime <= 0.0f) {
             bullet.active = false;
@@ -102,6 +107,7 @@ void bullet_system_update(BulletSystem& system, const Platform* platforms, int p
                 }
             }
 
+            bullet.fxTimer = 0.14f;
             bullet.bouncesLeft--;
             if (bullet.bouncesLeft <= 0) {
                 bullet.active = false;

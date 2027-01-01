@@ -1,5 +1,6 @@
 #include "enemy.h"
 #include "effects.h"
+#include "audio.h"
 
 #include <cmath>
 
@@ -21,6 +22,23 @@ static const float HIT_FLASH_DURATION = 0.15f;
 
 static const float TURRET_FIRE_INTERVAL = 1.8f;
 static const float TURRET_BULLET_SPEED = 400.0f;
+
+static const float CHARGER_PATROL_SPEED = 70.0f;
+static const float CHARGER_RUSH_SPEED = 215.0f;   // heavy ram sprint when the player is near
+static const float CHARGER_TRIGGER_RANGE = 300.0f;
+
+static const float BOMBER_SPEED = 95.0f;
+static const float BOMBER_BOB_AMPLITUDE = 14.0f;
+static const float BOMBER_BOB_SPEED = 2.0f;
+static const float BOMBER_DIVE_SPEED = 310.0f;
+static const float BOMBER_DIVE_TIME = 0.72f;
+static const float BOMBER_DIVE_INTERVAL = 2.6f;
+
+static const float WARDEN_SPEED = 62.0f;
+static const float WARDEN_BOB_AMPLITUDE = 12.0f;
+static const float WARDEN_BOB_SPEED = 1.8f;
+static const float WARDEN_FIRE_INTERVAL = 2.6f;
+static const float WARDEN_BULLET_SPEED = 270.0f;
 
 static const float HUMANOID_WIDTH = 22.0f;
 static const float HUMANOID_HEIGHT = 40.0f;
@@ -145,6 +163,68 @@ void enemy_system_spawn_turret(EnemySystem& system, float x, float y, int health
     enemy->isBeingPrinted = true;
 }
 
+
+void enemy_system_spawn_charger(EnemySystem& system, float x, float y, float patrolMinX,
+                                 float patrolMaxX, int health) {
+    Enemy* enemy = find_free_slot(system);
+    if (!enemy) return;
+
+    *enemy = {};
+    enemy->type = EnemyType::Charger;
+    enemy->x = x;
+    enemy->y = y;
+    enemy->width = 44.0f;
+    enemy->height = 54.0f;
+    enemy->velocityX = CHARGER_PATROL_SPEED;
+    enemy->health = health;
+    enemy->active = true;
+    enemy->patrolMinX = patrolMinX;
+    enemy->patrolMaxX = patrolMaxX;
+    enemy->isBeingPrinted = true;
+}
+
+void enemy_system_spawn_bomber(EnemySystem& system, float x, float y, float patrolMinX,
+                                float patrolMaxX, int health) {
+    Enemy* enemy = find_free_slot(system);
+    if (!enemy) return;
+
+    *enemy = {};
+    enemy->type = EnemyType::Bomber;
+    enemy->x = x;
+    enemy->y = y;
+    enemy->baseY = y;
+    enemy->width = 36.0f;
+    enemy->height = 32.0f;
+    enemy->velocityX = BOMBER_SPEED;
+    enemy->health = health;
+    enemy->active = true;
+    enemy->patrolMinX = patrolMinX;
+    enemy->patrolMaxX = patrolMaxX;
+    enemy->fireTimer = 1.4f;
+    enemy->isBeingPrinted = true;
+}
+
+void enemy_system_spawn_warden(EnemySystem& system, float x, float y, float patrolMinX,
+                                float patrolMaxX, int health, int shield) {
+    Enemy* enemy = find_free_slot(system);
+    if (!enemy) return;
+
+    *enemy = {};
+    enemy->type = EnemyType::Warden;
+    enemy->x = x;
+    enemy->y = y;
+    enemy->baseY = y;
+    enemy->width = 42.0f;
+    enemy->height = 42.0f;
+    enemy->velocityX = WARDEN_SPEED;
+    enemy->health = health;
+    enemy->shield = shield;
+    enemy->active = true;
+    enemy->patrolMinX = patrolMinX;
+    enemy->patrolMaxX = patrolMaxX;
+    enemy->fireTimer = 1.6f;
+    enemy->isBeingPrinted = true;
+}
 
 void enemy_system_spawn_centipede(EnemySystem& system, float x, float y, float patrolMinX,
                                    float patrolMaxX, int segmentHealth, int segments) {
@@ -471,6 +551,113 @@ static void update_centipede(Enemy& enemy, BulletSystem& enemyBullets, float del
     }
 }
 
+static void update_charger(Enemy& enemy, const Platform* platforms, int platformCount,
+                            float deltaTime, float playerX) {
+    apply_gravity_and_platform_collision(enemy, platforms, platformCount, deltaTime);
+
+    float minX = enemy.patrolMinX;
+    float maxX = enemy.patrolMaxX - enemy.width;
+    if (maxX < minX) {
+        float mid = (enemy.patrolMinX + enemy.patrolMaxX) * 0.5f - enemy.width * 0.5f;
+        minX = maxX = mid;
+    }
+
+    float centerX = enemy.x + enemy.width * 0.5f;
+    float dx = playerX - centerX;
+    float speed;
+    if (std::fabs(dx) < CHARGER_TRIGGER_RANGE) {
+        speed = CHARGER_RUSH_SPEED;
+        enemy.velocityX = (dx >= 0.0f ? 1.0f : -1.0f) * speed;
+    } else {
+        speed = CHARGER_PATROL_SPEED;
+        if (enemy.velocityX == 0.0f) enemy.velocityX = speed;
+        if (enemy.x <= minX) enemy.velocityX = speed;
+        else if (enemy.x >= maxX) enemy.velocityX = -speed;
+    }
+
+    enemy.x += (enemy.velocityX + enemy.groundConveyorX) * deltaTime;
+    if (enemy.x < minX) enemy.x = minX;
+    else if (enemy.x > maxX) enemy.x = maxX;
+}
+
+static void update_bomber(Enemy& enemy, float deltaTime, float playerX, float playerY) {
+    float half = enemy.width * 0.5f;
+    float centerX = enemy.x + half;
+    float centerY = enemy.y + enemy.height * 0.5f;
+
+    if (enemy.idleTimer > 0.0f) {
+        // Diving at the player: steer straight for them, then peel off.
+        enemy.idleTimer -= deltaTime;
+        float dx = playerX - centerX;
+        float dy = playerY - centerY;
+        float len = std::sqrt(dx * dx + dy * dy);
+        if (len > 0.001f) {
+            enemy.x += dx / len * BOMBER_DIVE_SPEED * deltaTime;
+            enemy.y += dy / len * BOMBER_DIVE_SPEED * deltaTime;
+            enemy.velocityX = (dx >= 0.0f ? 1.0f : -1.0f) * std::fabs(enemy.velocityX);
+        }
+    } else {
+        enemy.x += enemy.velocityX * deltaTime;
+        float minX = enemy.patrolMinX;
+        float maxX = enemy.patrolMaxX - enemy.width;
+        if (maxX < minX) {
+            float mid = (enemy.patrolMinX + enemy.patrolMaxX) * 0.5f - half;
+            minX = maxX = mid;
+        }
+        if (enemy.x < minX) {
+            enemy.x = minX;
+            enemy.velocityX = std::fabs(enemy.velocityX);
+        } else if (enemy.x > maxX) {
+            enemy.x = maxX;
+            enemy.velocityX = -std::fabs(enemy.velocityX);
+        }
+
+        enemy.bobTime += deltaTime;
+        float hoverY = enemy.baseY + std::sin(enemy.bobTime * BOMBER_BOB_SPEED) * BOMBER_BOB_AMPLITUDE;
+        float follow = 1.0f - std::exp(-6.0f * deltaTime);
+        enemy.y += (hoverY - enemy.y) * follow;
+
+        enemy.fireTimer -= deltaTime;
+        if (enemy.fireTimer <= 0.0f) {
+            enemy.fireTimer = BOMBER_DIVE_INTERVAL;
+            enemy.idleTimer = BOMBER_DIVE_TIME;
+        }
+    }
+
+    if (enemy.x < enemy.patrolMinX) enemy.x = enemy.patrolMinX;
+    if (enemy.x + enemy.width > enemy.patrolMaxX) enemy.x = enemy.patrolMaxX - enemy.width;
+}
+
+static void update_warden(Enemy& enemy, BulletSystem& enemyBullets, float deltaTime,
+                           float playerX, float playerY) {
+    enemy.x += enemy.velocityX * deltaTime;
+    if (enemy.x < enemy.patrolMinX) {
+        enemy.x = enemy.patrolMinX;
+        enemy.velocityX = WARDEN_SPEED;
+    } else if (enemy.x + enemy.width > enemy.patrolMaxX) {
+        enemy.x = enemy.patrolMaxX - enemy.width;
+        enemy.velocityX = -WARDEN_SPEED;
+    }
+
+    enemy.bobTime += deltaTime;
+    enemy.y = enemy.baseY + std::sin(enemy.bobTime * WARDEN_BOB_SPEED) * WARDEN_BOB_AMPLITUDE;
+
+    enemy.fireTimer -= deltaTime;
+    if (enemy.fireTimer <= 0.0f) {
+        enemy.fireTimer = WARDEN_FIRE_INTERVAL;
+        float originX = enemy.x + enemy.width * 0.5f;
+        float originY = enemy.y + enemy.height * 0.5f;
+        int shots = 8;
+        float baseAngle = std::atan2(playerY - originY, playerX - originX);
+        for (int i = 0; i < shots; i++) {
+            float a = baseAngle + (float)i * (6.2831853f / (float)shots);
+            bullet_system_spawn(enemyBullets, originX, originY,
+                                std::cos(a) * WARDEN_BULLET_SPEED,
+                                std::sin(a) * WARDEN_BULLET_SPEED);
+        }
+    }
+}
+
 void enemy_system_update(EnemySystem& system, BulletSystem& enemyBullets,
                           const Platform* platforms, int platformCount,
                           float deltaTime, float playerX, float playerY) {
@@ -496,6 +683,15 @@ void enemy_system_update(EnemySystem& system, BulletSystem& enemyBullets,
                 update_humanoid(enemy, enemyBullets, platforms, platformCount, deltaTime,
                                 playerX, playerY);
                 break;
+            case EnemyType::Charger:
+                update_charger(enemy, platforms, platformCount, deltaTime, playerX);
+                break;
+            case EnemyType::Bomber:
+                update_bomber(enemy, deltaTime, playerX, playerY);
+                break;
+            case EnemyType::Warden:
+                update_warden(enemy, enemyBullets, deltaTime, playerX, playerY);
+                break;
         }
 
         if (enemy.hitFlashTimer > 0.0f) {
@@ -513,19 +709,34 @@ void enemy_system_damage(Enemy& enemy, int damage, ExplosionSystem* explosions) 
         enemy_system_damage_segment(enemy, 0, damage, explosions);
         return;
     }
-    enemy.health -= damage;
     enemy.hitFlashTimer = HIT_FLASH_DURATION;
     enemy.hitFlashX = enemy.x + enemy.width * 0.5f;
     enemy.hitFlashY = enemy.y + enemy.height * 0.5f;
+    audio_play(Sfx::EnemyHit, 0.75f);
+    if (enemy.shield > 0) {
+        int absorbed = damage < enemy.shield ? damage : enemy.shield;
+        enemy.shield -= absorbed;
+        damage -= absorbed;
+        if (enemy.shield <= 0) {
+            enemy.shield = 0;
+            if (explosions) {
+                explosion_system_spawn(*explosions, enemy.hitFlashX, enemy.hitFlashY, 44.0f);
+            }
+        }
+        if (damage <= 0) return;
+    }
+    enemy.health -= damage;
     if (enemy.health <= 0 && enemy.active) {
         enemy.active = false;
         if (enemy.type != EnemyType::Humanoid) {
-            push_drop_event(enemy.hitFlashX, enemy.hitFlashY, false);
+            bool big = enemy.type == EnemyType::Charger || enemy.type == EnemyType::Warden;
+            push_drop_event(enemy.hitFlashX, enemy.hitFlashY, big);
         }
         if (explosions) {
             float radius = enemy.width > 30.0f ? enemy.width : 30.0f;
             explosion_system_spawn(*explosions, enemy.hitFlashX, enemy.hitFlashY, radius + 8.0f);
         }
+        audio_play(Sfx::Explosion, 0.65f);
     }
 }
 
@@ -534,6 +745,7 @@ void enemy_system_damage_segment(Enemy& enemy, int index, int damage, ExplosionS
     if (index < 0 || index >= enemy.segmentCount || !enemy.segAlive[index]) return;
 
     enemy.segHealth[index] -= damage;
+    audio_play(Sfx::EnemyHit, 0.7f);
     enemy.hitFlashTimer = HIT_FLASH_DURATION;
     enemy.hitFlashX = enemy.segX[index];
     enemy.hitFlashY = enemy.segY[index];
@@ -691,7 +903,8 @@ bool enemy_system_stomp(EnemySystem& system, float px, float py, float pw, float
 }
 
 void enemy_system_handle_bullet_hits(EnemySystem& system, BulletSystem& bullets,
-                                      ExplosionSystem& explosions) {
+                                      ExplosionSystem& explosions,
+                                      ParticleSystem* particles) {
     float segHalf = CENTIPEDE_SEGMENT_SIZE * 0.5f;
 
     for (int b = 0; b < MAX_BULLETS; b++) {
@@ -725,6 +938,12 @@ void enemy_system_handle_bullet_hits(EnemySystem& system, BulletSystem& bullets,
                 enemy_system_damage_segment(enemy, hitSegment, bullet.damage, &explosions);
             } else {
                 enemy_system_damage(enemy, bullet.damage, &explosions);
+            }
+            if (particles) {
+                particle_burst(*particles, bullet.x, bullet.y, 6, 0.0f, 6.2831853f,
+                               80.0f, 240.0f, 0.24f, 3.0f, 1.0f, 0.86f, 0.35f, 140.0f);
+                particle_burst(*particles, bullet.x, bullet.y, 3, 0.0f, 6.2831853f,
+                               60.0f, 180.0f, 0.16f, 3.0f, 1.0f, 1.0f, 0.9f, 0.0f);
             }
 
             if (bullet.upgrade == BulletUpgrade::Explosive) {

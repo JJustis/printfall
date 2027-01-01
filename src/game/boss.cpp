@@ -1,4 +1,5 @@
 #include "boss.h"
+#include "audio.h"
 #include "boss_sprites.h"
 #include "renderer.h"
 
@@ -9,6 +10,13 @@ static const float TAU_F = 6.2831853f;
 static const float HIT_FLASH_DURATION = 0.12f;
 
 static const BossSpriteSet& sprites() { return boss_sprites_get(); }
+
+static void spawn_fx(Boss& boss, float x, float y, float velocityX, float velocityY,
+                     float life, float size, float r, float g, float b, float gravity);
+static void burst_fx(Boss& boss, float x, float y, int count, float baseAngle, float cone,
+                     float speedMin, float speedMax, float life, float size,
+                     float r, float g, float b, float gravity);
+static float fx_noise(const Boss& boss, float salt);
 
 // ---------------------------------------------------------------------------
 // Tuning
@@ -110,12 +118,19 @@ static void begin_window(Boss& boss, float duration, float cap) {
     boss.phaseDamageDealt = 0.0f;
     boss.phaseDamageCap = cap;
     boss.hitFlashTimer = 0.0f;
+    float ar = 1.0f, ag = 0.8f, ab = 0.4f;
+    boss_accent_color(boss.type, &ar, &ag, &ab);
+    burst_fx(boss, boss.x, boss.y, 10, 0.0f, TAU_F, 80.0f, 220.0f, 0.35f, 3.0f, ar, ag, ab, 80.0f);
+    burst_fx(boss, boss.x, boss.y, 4, 0.0f, TAU_F, 60.0f, 160.0f, 0.25f, 3.0f, 1.0f, 1.0f, 1.0f, 0.0f);
 }
 
 static void end_window(Boss& boss) {
     boss.weakPointExposed = false;
     boss.exposureTimer = 0.0f;
     boss.hitFlashTimer = 0.0f;
+    float ar = 1.0f, ag = 0.8f, ab = 0.4f;
+    boss_accent_color(boss.type, &ar, &ag, &ab);
+    burst_fx(boss, boss.x, boss.y, 6, 0.0f, TAU_F, 30.0f, 100.0f, 0.35f, 3.0f, ar, ag, ab, -30.0f);
 }
 
 static bool window_done(const Boss& boss) {
@@ -205,6 +220,79 @@ static BossShot* fire_lob(Boss& boss, float ox, float oy, float targetX, float t
                       r, g, b, GRENADE_GRAVITY, 3.2f, 0.0f);
 }
 
+// ---------------------------------------------------------------------------
+// Pixel particle effects (sparks / embers / smoke / ink drips)
+// ---------------------------------------------------------------------------
+
+static void spawn_fx(Boss& boss, float x, float y, float velocityX, float velocityY,
+                     float life, float size, float r, float g, float b, float gravity) {
+    BossFxParticle& p = boss.fx[boss.fxCursor];
+    boss.fxCursor = (boss.fxCursor + 1) % MAX_BOSS_FX;
+    p.x = x;
+    p.y = y;
+    p.velocityX = velocityX;
+    p.velocityY = velocityY;
+    p.life = life;
+    p.maxLife = life;
+    p.size = size;
+    p.gravity = gravity;
+    p.r = r;
+    p.g = g;
+    p.b = b;
+}
+
+static void burst_fx(Boss& boss, float x, float y, int count, float baseAngle, float cone,
+                     float speedMin, float speedMax, float life, float size,
+                     float r, float g, float b, float gravity) {
+    for (int i = 0; i < count; i++) {
+        float h1 = std::sin((float)i * 12.9898f + x * 0.137f + y * 0.071f + boss.age * 7.1f) * 43758.5453f;
+        h1 -= std::floor(h1);
+        float h2 = std::sin((float)i * 78.233f + x * 0.053f + y * 0.191f + boss.age * 3.7f) * 24634.6345f;
+        h2 -= std::floor(h2);
+        float angle;
+        if (count == 1) {
+            angle = baseAngle + (h1 - 0.5f) * cone;
+        } else {
+            angle = baseAngle - cone * 0.5f + cone * ((float)i + 0.5f) / (float)count;
+            angle += (h1 - 0.5f) * cone / (float)count;
+        }
+        float speed = speedMin + (speedMax - speedMin) * h2;
+        float jitterLife = life * (0.7f + 0.4f * h1);
+        spawn_fx(boss, x, y, std::cos(angle) * speed, std::sin(angle) * speed,
+                 jitterLife, size, r, g, b, gravity);
+    }
+}
+
+static float fx_noise(const Boss& boss, float salt) {
+    float h = std::sin((float)boss.fxCursor * 12.9898f + boss.age * 41.3f + salt * 17.7f) * 43758.5453f;
+    return h - std::floor(h);
+}
+
+static void update_fx(Boss& boss, float dt) {
+    if (boss.fxTimer > 0.0f) {
+        boss.fxTimer -= dt;
+        if (boss.fxTimer < 0.0f) boss.fxTimer = 0.0f;
+    }
+    for (int i = 0; i < MAX_BOSS_FX; i++) {
+        BossFxParticle& p = boss.fx[i];
+        if (p.life <= 0.0f) continue;
+        p.velocityY += p.gravity * dt;
+        p.x += p.velocityX * dt;
+        p.y += p.velocityY * dt;
+        p.life -= dt;
+        if (p.life < 0.0f) p.life = 0.0f;
+    }
+}
+
+static void clear_fx(Boss& boss) {
+    for (int i = 0; i < MAX_BOSS_FX; i++) {
+        boss.fx[i].life = 0.0f;
+        boss.fx[i].maxLife = 0.0f;
+    }
+    boss.fxCursor = 0;
+    boss.fxTimer = 0.0f;
+}
+
 static void update_shots(Boss& boss, float dt) {
     for (int i = 0; i < MAX_BOSS_SHOTS; i++) {
         BossShot& shot = boss.shots[i];
@@ -214,9 +302,19 @@ static void update_shots(Boss& boss, float dt) {
         shot.y += shot.velocityY * dt;
         shot.spin += shot.spinSpeed * dt;
         shot.lifetime -= dt;
-        if (shot.lifetime <= 0.0f ||
-            shot.y > boss.cameraTopY + 1100.0f || shot.y < boss.cameraTopY - 220.0f ||
-            shot.x < -90.0f || shot.x > boss.shaftWidth + 90.0f) {
+        if (shot.lifetime <= 0.0f) {
+            if (shot.type == BossShotType::Grenade) {
+                burst_fx(boss, shot.x, shot.y, 10, 0.0f, TAU_F, 50.0f, 170.0f, 0.4f, 4.0f,
+                         0.95f, 0.65f, 0.30f, 260.0f);
+                burst_fx(boss, shot.x, shot.y, 6, 0.0f, TAU_F, 30.0f, 90.0f, 0.55f, 5.0f,
+                         0.55f, 0.55f, 0.62f, -20.0f);
+            } else {
+                burst_fx(boss, shot.x, shot.y, 5, 0.0f, TAU_F, 30.0f, 110.0f, 0.25f, 3.0f,
+                         shot.r, shot.g, shot.b, 60.0f);
+            }
+            shot.active = false;
+        } else if (shot.y > boss.cameraTopY + 1100.0f || shot.y < boss.cameraTopY - 220.0f ||
+                   shot.x < -90.0f || shot.x > boss.shaftWidth + 90.0f) {
             shot.active = false;
         }
     }
@@ -362,6 +460,7 @@ void boss_begin_fight(Boss& boss) {
     boss.moveX = 360.0f;
     boss.spinAngle = 0.0f;
     for (int i = 0; i < 3; i++) boss.headRecoil[i] = 0.0f;
+    clear_fx(boss);
     boss_clear_attacks(boss);
 
     switch (boss.type) {
@@ -436,7 +535,31 @@ static void update_printer(Boss& boss, float dt, float cameraTopY, float playerX
         boss.fireTimer = (boss.state == BossState::CoreExposed) ? 1.45f : 1.8f;
         fire_aimed_fan(boss, boss.x, boss.y + 12.0f, playerX, playerY, 3, 0.22f, 235.0f,
                        7.0f, 6, 0.95f, 0.32f, 0.90f);
+        burst_fx(boss, boss.x, boss.y + 14.0f, 7, PI_F * 0.5f, 2.0f, 70.0f, 200.0f, 0.28f, 3.0f,
+                 0.95f, 0.32f, 0.90f, 90.0f);
+        burst_fx(boss, boss.x, boss.y + 14.0f, 3, PI_F * 0.5f, 1.4f, 60.0f, 150.0f, 0.2f, 3.0f,
+                 1.0f, 1.0f, 0.85f, 0.0f);
         boss.burstIndex++;
+    }
+
+    // Pixel ambience: embers while exposed, coolant steam while reloading.
+    boss.fxTimer -= dt;
+    if (boss.fxTimer <= 0.0f) {
+        if (boss.state == BossState::CoreExposed) {
+            boss.fxTimer = 0.07f;
+            float a = fx_noise(boss, 1.0f) * TAU_F;
+            float rad = 24.0f + fx_noise(boss, 2.0f) * 12.0f;
+            spawn_fx(boss, boss.x + std::cos(a) * rad, boss.y + std::sin(a) * rad * 0.7f,
+                     -std::cos(a) * 30.0f, -40.0f - fx_noise(boss, 3.0f) * 70.0f,
+                     0.5f, 3.0f, 1.0f, 0.55f + 0.25f * fx_noise(boss, 4.0f), 0.85f, -30.0f);
+        } else {
+            boss.fxTimer = 0.09f;
+            float side = (fx_noise(boss, 5.0f) < 0.5f) ? -1.0f : 1.0f;
+            spawn_fx(boss, boss.x + side * (14.0f + fx_noise(boss, 6.0f) * 10.0f),
+                     boss.y + 10.0f + fx_noise(boss, 7.0f) * 8.0f,
+                     side * 18.0f, -30.0f - fx_noise(boss, 8.0f) * 40.0f,
+                     0.55f, 4.0f, 0.66f, 0.72f, 0.82f, -25.0f);
+        }
     }
 
     if (boss.state == BossState::CoreExposed) {
@@ -482,12 +605,24 @@ static void update_embosser(Boss& boss, float dt, float cameraTopY, float shaftW
             }
             boss.pressX += (boss.pressTargetX - boss.pressX) * aimK;
             boss.pressY += (boss.pressRestY - boss.pressY) * (1.0f - std::exp(-10.0f * dt));
+            // Hydraulic vent puffs while lining up the slam.
+            boss.fxTimer -= dt;
+            if (boss.fxTimer <= 0.0f) {
+                boss.fxTimer = 0.14f;
+                float side = (fx_noise(boss, 1.0f) < 0.5f) ? -1.0f : 1.0f;
+                spawn_fx(boss, boss.pressX + side * (58.0f + fx_noise(boss, 2.0f) * 12.0f),
+                         boss.pressY + 16.0f + fx_noise(boss, 3.0f) * 12.0f,
+                         side * 22.0f, -26.0f - fx_noise(boss, 4.0f) * 36.0f,
+                         0.5f, 4.0f, 0.68f, 0.73f, 0.82f, -30.0f);
+            }
             if (boss.stateTimer >= EMBOSS_AIM_TIME) {
                 boss.pressFromX = boss.pressX;
                 boss.pressFromY = boss.pressY;
                 boss.state = BossState::EmbossSlam;
                 boss.stateTimer = 0.0f;
                 boss.stateDuration = EMBOSS_SLAM_TIME;
+                burst_fx(boss, boss.pressX, boss.pressY + EMBOSS_PRESS_H * 0.5f, 8,
+                         PI_F * 0.5f, 2.2f, 80.0f, 220.0f, 0.3f, 3.0f, 1.0f, 0.62f, 0.22f, 260.0f);
             }
             break;
         }
@@ -502,6 +637,14 @@ static void update_embosser(Boss& boss, float dt, float cameraTopY, float shaftW
                 boss.pressX = boss.pressTargetX;
                 boss.pressY = boss.pressTargetY;
                 boss.impactTimer = 0.35f;
+                // Pixel impact burst: sparks, smoke and a hot white flash ring.
+                float hitY = boss.pressY + EMBOSS_PRESS_H * 0.5f;
+                burst_fx(boss, boss.pressX, hitY, 18, -PI_F * 0.5f, PI_F * 1.7f, 120.0f, 380.0f,
+                         0.45f, 4.0f, 1.0f, 0.74f, 0.26f, 540.0f);
+                burst_fx(boss, boss.pressX, hitY, 10, -PI_F * 0.5f, PI_F * 1.2f, 30.0f, 110.0f,
+                         0.6f, 5.0f, 0.6f, 0.58f, 0.64f, -30.0f);
+                burst_fx(boss, boss.pressX, hitY, 6, -PI_F * 0.5f, PI_F * 1.4f, 160.0f, 320.0f,
+                         0.24f, 4.0f, 1.0f, 0.96f, 0.8f, 200.0f);
                 // Molten splashes arc out sideways from the impact corners.
                 float by = boss.pressY + EMBOSS_PRESS_H * 0.5f - 10.0f;
                 for (int side = -1; side <= 1; side += 2) {
@@ -526,6 +669,15 @@ static void update_embosser(Boss& boss, float dt, float cameraTopY, float shaftW
             boss.pressY = boss.pressTargetY;
             set_hazard(boss, 0, boss.pressX - halfW, boss.pressY - EMBOSS_PRESS_H * 0.5f,
                        EMBOSS_PRESS_W, EMBOSS_PRESS_H, EMBOSS_CONTACT_DAMAGE);
+            // Embers lift off the red-hot die plate.
+            boss.fxTimer -= dt;
+            if (boss.fxTimer <= 0.0f) {
+                boss.fxTimer = 0.06f;
+                float ex = boss.pressX - 56.0f + fx_noise(boss, 1.0f) * 112.0f;
+                spawn_fx(boss, ex, boss.pressY + EMBOSS_PRESS_H * 0.5f - 12.0f,
+                         (fx_noise(boss, 2.0f) - 0.5f) * 40.0f, -50.0f - fx_noise(boss, 3.0f) * 80.0f,
+                         0.55f, 3.0f, 1.0f, 0.62f + 0.3f * fx_noise(boss, 4.0f), 0.24f, -50.0f);
+            }
             if (boss.stateTimer >= EMBOSS_HOLD_TIME) {
                 if (window_done(boss)) {
                     end_window(boss);
@@ -546,6 +698,14 @@ static void update_embosser(Boss& boss, float dt, float cameraTopY, float shaftW
             float u = clampf(boss.stateTimer / EMBOSS_RETRACT_TIME, 0.0f, 1.0f);
             float e = u * (2.0f - u);
             boss.pressY = boss.pressFromY + (boss.pressRestY - boss.pressFromY) * e;
+            boss.fxTimer -= dt;
+            if (boss.fxTimer <= 0.0f) {
+                boss.fxTimer = 0.05f;
+                float ex = boss.pressX - 56.0f + fx_noise(boss, 1.0f) * 112.0f;
+                spawn_fx(boss, ex, boss.pressY + EMBOSS_PRESS_H * 0.5f - 8.0f,
+                         (fx_noise(boss, 2.0f) - 0.5f) * 50.0f, 30.0f + fx_noise(boss, 3.0f) * 60.0f,
+                         0.3f, 3.0f, 0.72f, 0.76f, 0.84f, 180.0f);
+            }
             if (u >= 1.0f) {
                 boss.pressY = boss.pressRestY;
                 if (window_done(boss)) {
@@ -568,6 +728,15 @@ static void update_embosser(Boss& boss, float dt, float cameraTopY, float shaftW
             float k = 1.0f - std::exp(-1.6f * dt);
             boss.pressX += (targetX - boss.pressX) * k;
             boss.pressY += (boss.pressRestY - boss.pressY) * k;
+            boss.fxTimer -= dt;
+            if (boss.fxTimer <= 0.0f) {
+                boss.fxTimer = 0.08f;
+                float side = (fx_noise(boss, 1.0f) < 0.5f) ? -1.0f : 1.0f;
+                spawn_fx(boss, boss.pressX + side * (30.0f + fx_noise(boss, 2.0f) * 40.0f),
+                         boss.pressY + EMBOSS_PRESS_H * 0.5f - 10.0f,
+                         (fx_noise(boss, 3.0f) - 0.5f) * 30.0f, -40.0f - fx_noise(boss, 4.0f) * 50.0f,
+                         0.65f, 5.0f, 0.62f, 0.66f, 0.75f, -25.0f);
+            }
             boss.fireTimer -= dt;
             if (boss.fireTimer <= 0.0f) {
                 boss.fireTimer = 0.95f;
@@ -576,6 +745,8 @@ static void update_embosser(Boss& boss, float dt, float cameraTopY, float shaftW
                 float oy = boss.pressY + EMBOSS_PRESS_H * 0.5f;
                 fire_aimed_fan(boss, ox, oy, playerX, playerY, 1, 0.0f, 230.0f, 7.5f, 7,
                                1.0f, 0.55f, 0.18f);
+                burst_fx(boss, ox, oy, 5, PI_F * 0.5f, 1.8f, 60.0f, 180.0f, 0.25f, 3.0f,
+                         1.0f, 0.56f, 0.2f, 120.0f);
                 boss.burstIndex++;
             }
             if (window_done(boss)) {
@@ -632,6 +803,10 @@ static void update_hydra(Boss& boss, float dt, float cameraTopY, float shaftWidt
             int head = boss.burstIndex % 3;
             fire_aimed_fan(boss, boss.headX[head], boss.headY[head] + 18.0f, playerX, playerY,
                            3, 0.22f, 250.0f, 6.5f, 6, 1.0f, 0.36f, 0.84f);
+            burst_fx(boss, boss.headX[head], boss.headY[head] + 27.0f, 7, PI_F * 0.5f, 1.7f,
+                     90.0f, 260.0f, 0.3f, 3.0f, 1.0f, 0.36f, 0.84f, 110.0f);
+            burst_fx(boss, boss.headX[head], boss.headY[head] + 27.0f, 3, PI_F * 0.5f, 1.2f,
+                     70.0f, 190.0f, 0.2f, 3.0f, 1.0f, 1.0f, 0.9f, 0.0f);
             boss.headRecoil[head] = 1.0f;
             boss.burstIndex++;
         }
@@ -648,6 +823,10 @@ static void update_hydra(Boss& boss, float dt, float cameraTopY, float shaftWidt
                            std::cos(a) * 185.0f, std::sin(a) * 185.0f,
                            7.0f, 6, 0.35f, 0.85f, 1.0f, 0.0f, 4.5f, 0.0f);
             }
+            burst_fx(boss, cx, cy, 12, 0.0f, TAU_F, 110.0f, 260.0f, 0.36f, 3.0f,
+                     0.35f, 0.85f, 1.0f, 60.0f);
+            burst_fx(boss, cx, cy, 5, 0.0f, TAU_F, 80.0f, 180.0f, 0.25f, 3.0f,
+                     1.0f, 1.0f, 0.95f, 0.0f);
             for (int i = 0; i < 3; i++) boss.headRecoil[i] = 0.7f;
         }
         if (boss.stateTimer >= HYDRA_BARRAGE_TIME) {
@@ -656,6 +835,16 @@ static void update_hydra(Boss& boss, float dt, float cameraTopY, float shaftWidt
             boss.stateDuration = HYDRA_VENT_TIME;
             begin_window(boss, HYDRA_VENT_TIME, HYDRA_WINDOW_CAP);
             boss.fireTimer = 1.1f;
+            burst_fx(boss, manifoldX, cameraTopY + 130.0f, 14, 0.0f, TAU_F, 90.0f, 250.0f, 0.4f, 3.0f,
+                     0.4f, 0.9f, 1.0f, 40.0f);
+        }
+        // Ink drips falling from the manifold during the barrage.
+        boss.fxTimer -= dt;
+        if (boss.fxTimer <= 0.0f) {
+            boss.fxTimer = 0.11f;
+            spawn_fx(boss, manifoldX - 90.0f + fx_noise(boss, 1.0f) * 180.0f, barY + 16.0f,
+                     (fx_noise(boss, 2.0f) - 0.5f) * 20.0f, 20.0f + fx_noise(boss, 3.0f) * 50.0f,
+                     0.9f, 2.0f, 0.62f, 0.28f, 0.72f, 260.0f);
         }
     } else if (boss.state == BossState::HydraVent) {
         boss.fireTimer -= dt;
@@ -665,7 +854,19 @@ static void update_hydra(Boss& boss, float dt, float cameraTopY, float shaftWidt
             boss.burstIndex++;
             fire_aimed_fan(boss, boss.headX[head], boss.headY[head] + 18.0f, playerX, playerY,
                            1, 0.0f, 210.0f, 7.0f, 6, 1.0f, 0.36f, 0.84f);
+            burst_fx(boss, boss.headX[head], boss.headY[head] + 27.0f, 5, PI_F * 0.5f, 1.6f,
+                     70.0f, 190.0f, 0.28f, 3.0f, 1.0f, 0.36f, 0.84f, 90.0f);
             boss.headRecoil[head] = 1.0f;
+        }
+        // Pressurised pixel steam venting from all three nozzle pods.
+        boss.fxTimer -= dt;
+        if (boss.fxTimer <= 0.0f) {
+            boss.fxTimer = 0.06f;
+            int pod = (int)(fx_noise(boss, 1.0f) * 3.0f) % 3;
+            spawn_fx(boss, boss.headX[pod] + (fx_noise(boss, 2.0f) - 0.5f) * 14.0f,
+                     boss.headY[pod] + 30.0f,
+                     (fx_noise(boss, 3.0f) - 0.5f) * 50.0f, -40.0f - fx_noise(boss, 4.0f) * 80.0f,
+                     0.75f, 4.0f, 0.82f, 0.9f, 0.98f, -25.0f);
         }
         if (window_done(boss)) {
             end_window(boss);
@@ -675,6 +876,8 @@ static void update_hydra(Boss& boss, float dt, float cameraTopY, float shaftWidt
             boss.fireTimer = 0.45f;
             boss.secondaryTimer = 1.8f;
             boss.burstIndex = 0;
+            burst_fx(boss, boss.x, boss.y, 8, 0.0f, TAU_F, 60.0f, 180.0f, 0.3f, 3.0f,
+                     0.55f, 0.3f, 0.85f, 40.0f);
         }
     }
 }
@@ -725,12 +928,40 @@ static void update_shredder(Boss& boss, float dt, float cameraTopY, float shaftW
         if (t >= SHRED_LOCK_START && t < SHRED_BEAM_START) {
             boss.beamCharge = clampf((t - SHRED_LOCK_START) / SHRED_BEAM_CHARGE_TIME, 0.0f, 1.0f);
             boss.beamActive = 0.0f;
+            // Charge sparks gather under both blades while the beams wind up.
+            boss.fxTimer -= dt;
+            if (boss.fxTimer <= 0.0f) {
+                boss.fxTimer = 0.05f;
+                int b = (fx_noise(boss, 1.0f) < 0.5f) ? 0 : 1;
+                spawn_fx(boss, boss.beamX[b] + (fx_noise(boss, 2.0f) - 0.5f) * 20.0f,
+                         carriageY + 24.0f + fx_noise(boss, 3.0f) * 26.0f,
+                         (fx_noise(boss, 4.0f) - 0.5f) * 30.0f, 30.0f + fx_noise(boss, 5.0f) * 50.0f,
+                         0.22f, 3.0f, 1.0f, 0.45f + 0.35f * boss.beamCharge, 0.2f, 0.0f);
+            }
         } else if (t >= SHRED_BEAM_START && t < SHRED_UNLOCK_TIME) {
+            if (boss.beamActive <= 0.0f) {
+                for (int i = 0; i < 2; i++) {
+                    burst_fx(boss, boss.beamX[i], carriageY + 22.0f, 10, PI_F * 0.5f, 0.9f,
+                             160.0f, 420.0f, 0.32f, 4.0f, 1.0f, 0.62f, 0.3f, 200.0f);
+                    burst_fx(boss, boss.beamX[i], carriageY + 22.0f, 4, PI_F * 0.5f, 0.6f,
+                             180.0f, 380.0f, 0.2f, 3.0f, 1.0f, 0.96f, 0.8f, 0.0f);
+                }
+            }
             boss.beamCharge = 1.0f;
             boss.beamActive = 1.0f;
             for (int i = 0; i < 2; i++) {
                 set_hazard(boss, 2 + i, boss.beamX[i] - 13.0f, carriageY + 20.0f,
                            26.0f, 1400.0f, SHRED_BEAM_DAMAGE);
+            }
+            // Hot pixel sparks spraying off the cutting beams.
+            boss.fxTimer -= dt;
+            if (boss.fxTimer <= 0.0f) {
+                boss.fxTimer = 0.035f;
+                int b = (fx_noise(boss, 6.0f) < 0.5f) ? 0 : 1;
+                spawn_fx(boss, boss.beamX[b] + (fx_noise(boss, 1.0f) - 0.5f) * 14.0f,
+                         carriageY + 40.0f + fx_noise(boss, 2.0f) * 420.0f,
+                         (fx_noise(boss, 3.0f) - 0.5f) * 140.0f, 160.0f + fx_noise(boss, 4.0f) * 240.0f,
+                         0.28f, 3.0f, 1.0f, 0.68f, 0.3f, 120.0f);
             }
         } else {
             boss.beamCharge = 0.0f;
@@ -738,6 +969,16 @@ static void update_shredder(Boss& boss, float dt, float cameraTopY, float shaftW
         }
 
         if (t < SHRED_LOCK_START || t >= SHRED_UNLOCK_TIME) {
+            // Friction sparks spitting off the blade teeth while sweeping.
+            boss.fxTimer -= dt;
+            if (boss.fxTimer <= 0.0f) {
+                boss.fxTimer = 0.045f;
+                int b = (fx_noise(boss, 7.0f) < 0.5f) ? 0 : 1;
+                spawn_fx(boss, boss.bladeX[b] + (fx_noise(boss, 1.0f) - 0.5f) * 64.0f,
+                         carriageY + 38.0f + fx_noise(boss, 2.0f) * 10.0f,
+                         (fx_noise(boss, 3.0f) - 0.5f) * 180.0f, 90.0f + fx_noise(boss, 4.0f) * 180.0f,
+                         0.34f, 3.0f, 1.0f, 0.72f + 0.2f * fx_noise(boss, 5.0f), 0.3f, 480.0f);
+            }
             boss.fireTimer -= dt;
             if (boss.fireTimer <= 0.0f) {
                 boss.fireTimer = 0.62f;
@@ -745,6 +986,10 @@ static void update_shredder(Boss& boss, float dt, float cameraTopY, float shaftW
                 boss.burstIndex++;
                 fire_aimed_saw(boss, boss.bladeX[b], carriageY + 20.0f, playerX, playerY,
                                235.0f, 11.0f, 9);
+                burst_fx(boss, boss.bladeX[b], carriageY + 20.0f, 6, 0.0f, TAU_F, 80.0f, 210.0f,
+                         0.22f, 3.0f, 0.85f, 0.9f, 1.0f, 80.0f);
+                burst_fx(boss, boss.bladeX[b], carriageY + 20.0f, 3, 0.0f, TAU_F, 60.0f, 160.0f,
+                         0.18f, 3.0f, 1.0f, 1.0f, 0.9f, 0.0f);
             }
         }
 
@@ -756,8 +1001,28 @@ static void update_shredder(Boss& boss, float dt, float cameraTopY, float shaftW
             boss.fireTimer = 0.9f;
             boss.beamCharge = 0.0f;
             boss.beamActive = 0.0f;
+            burst_fx(boss, boss.moveX, carriageY, 16, 0.0f, TAU_F, 110.0f, 300.0f, 0.42f, 4.0f,
+                     1.0f, 0.55f, 0.22f, 220.0f);
+            burst_fx(boss, boss.moveX, carriageY, 8, 0.0f, TAU_F, 30.0f, 110.0f, 0.6f, 5.0f,
+                     0.58f, 0.56f, 0.64f, -30.0f);
         }
     } else if (boss.state == BossState::ShredderOverheat) {
+        // Molten embers and smoke pouring out of the exposed motor core.
+        boss.fxTimer -= dt;
+        if (boss.fxTimer <= 0.0f) {
+            boss.fxTimer = 0.05f;
+            float ex = boss.moveX + (fx_noise(boss, 1.0f) - 0.5f) * 44.0f;
+            bool smoke = fx_noise(boss, 5.0f) < 0.3f;
+            if (smoke) {
+                spawn_fx(boss, ex, carriageY + 8.0f + fx_noise(boss, 2.0f) * 14.0f,
+                         (fx_noise(boss, 3.0f) - 0.5f) * 30.0f, -30.0f - fx_noise(boss, 4.0f) * 40.0f,
+                         0.75f, 5.0f, 0.55f, 0.54f, 0.62f, -25.0f);
+            } else {
+                spawn_fx(boss, ex, carriageY - 6.0f + fx_noise(boss, 2.0f) * 20.0f,
+                         (fx_noise(boss, 3.0f) - 0.5f) * 60.0f, -50.0f - fx_noise(boss, 4.0f) * 110.0f,
+                         0.6f, 3.0f, 1.0f, 0.5f + 0.3f * fx_noise(boss, 6.0f), 0.2f, -45.0f);
+            }
+        }
         boss.fireTimer -= dt;
         if (boss.fireTimer <= 0.0f) {
             boss.fireTimer = 1.35f;
@@ -765,6 +1030,8 @@ static void update_shredder(Boss& boss, float dt, float cameraTopY, float shaftW
             boss.burstIndex++;
             fire_aimed_saw(boss, boss.bladeX[b], carriageY + 16.0f, playerX, playerY,
                            185.0f, 10.0f, 8);
+            burst_fx(boss, boss.bladeX[b], carriageY + 16.0f, 5, 0.0f, TAU_F, 60.0f, 180.0f,
+                     0.22f, 3.0f, 0.9f, 0.93f, 1.0f, 60.0f);
         }
         if (window_done(boss)) {
             end_window(boss);
@@ -775,6 +1042,8 @@ static void update_shredder(Boss& boss, float dt, float cameraTopY, float shaftW
             boss.burstIndex = 0;
             boss.beamCharge = 0.0f;
             boss.beamActive = 0.0f;
+            burst_fx(boss, boss.moveX, carriageY, 8, 0.0f, TAU_F, 60.0f, 160.0f, 0.3f, 3.0f,
+                     0.82f, 0.86f, 0.97f, 40.0f);
         }
     }
 }
@@ -842,6 +1111,18 @@ static void update_leviathan(Boss& boss, float dt, float cameraTopY, float shaft
             boss.pressY = playerY;
             boss.pressFromX = lensX;
             boss.pressFromY = lensY;
+            // Red charging sparks converge on the emitter lens.
+            boss.fxTimer -= dt;
+            if (boss.fxTimer <= 0.0f) {
+                boss.fxTimer = 0.035f;
+                float a = fx_noise(boss, 1.0f) * TAU_F;
+                float rad = 64.0f + fx_noise(boss, 2.0f) * 50.0f;
+                float dxs = std::cos(a) * rad;
+                float dys = std::sin(a) * rad;
+                bool hot = fx_noise(boss, 5.0f) < 0.35f;
+                spawn_fx(boss, lensX + dxs, lensY + dys, -dxs * 5.5f, -dys * 5.5f,
+                         0.15f, 3.0f, 1.0f, hot ? 0.9f : 0.42f, hot ? 0.7f : 0.3f, 0.0f);
+            }
         } else if (firing) {
             float dx = boss.pressX - boss.pressFromX;
             float dy = boss.pressY - boss.pressFromY;
@@ -856,6 +1137,21 @@ static void update_leviathan(Boss& boss, float dt, float cameraTopY, float shaft
                 float bx = boss.pressFromX + ux * s;
                 float by = boss.pressFromY + uy * s;
                 set_hazard(boss, 1 + i, bx - 22.0f, by - 22.0f, 44.0f, 44.0f, POINTER_LASER_DAMAGE);
+            }
+            // Emitter flash + sparks shed along the laser beam.
+            burst_fx(boss, lensX + ux * 12.0f, lensY + uy * 12.0f, 4, std::atan2(uy, ux), 1.2f,
+                     140.0f, 380.0f, 0.2f, 3.0f, 1.0f, 0.55f, 0.35f, 0.0f);
+            boss.fxTimer -= dt;
+            if (boss.fxTimer <= 0.0f) {
+                boss.fxTimer = 0.04f;
+                float dist = 110.0f + fx_noise(boss, 1.0f) * 760.0f;
+                float px = boss.pressFromX + ux * dist;
+                float py = boss.pressFromY + uy * dist;
+                spawn_fx(boss, px + (fx_noise(boss, 2.0f) - 0.5f) * 16.0f,
+                         py + (fx_noise(boss, 3.0f) - 0.5f) * 16.0f,
+                         -uy * (fx_noise(boss, 4.0f) - 0.5f) * 220.0f + ux * 120.0f,
+                         ux * (fx_noise(boss, 4.0f) - 0.5f) * 220.0f + uy * 120.0f,
+                         0.24f, 3.0f, 1.0f, 0.62f + 0.3f * fx_noise(boss, 5.0f), 0.3f, 60.0f);
             }
         } else {
             boss.pressFromX = lensX;
@@ -874,6 +1170,8 @@ static void update_leviathan(Boss& boss, float dt, float cameraTopY, float shaft
                            std::cos(a) * 165.0f, std::sin(a) * 165.0f,
                            7.0f, 7, 0.30f, 0.80f, 1.0f, 0.0f, 5.0f, 0.0f);
             }
+            burst_fx(boss, lensX, lensY, 9, 0.0f, TAU_F, 90.0f, 220.0f, 0.3f, 3.0f,
+                     0.30f, 0.80f, 1.0f, 40.0f);
         }
         if (boss.stateTimer >= LEVI_HUNT_TIME) {
             boss.state = BossState::LeviathanExpose;
@@ -884,15 +1182,28 @@ static void update_leviathan(Boss& boss, float dt, float cameraTopY, float shaft
             boss.secondaryTimer = 2.0f;
             boss.beamCharge = 0.0f;
             boss.beamActive = 0.0f;
+            burst_fx(boss, lensX, lensY, 14, 0.0f, TAU_F, 90.0f, 260.0f, 0.38f, 3.0f,
+                     0.55f, 0.85f, 1.0f, 60.0f);
         }
     } else {
         boss.beamCharge = 0.0f;
         boss.beamActive = 0.0f;
+        boss.fxTimer -= dt;
+        if (boss.fxTimer <= 0.0f) {
+            boss.fxTimer = 0.05f;
+            float a = fx_noise(boss, 1.0f) * TAU_F;
+            float rad = 22.0f + fx_noise(boss, 2.0f) * 12.0f;
+            spawn_fx(boss, lensX + std::cos(a) * rad, lensY + std::sin(a) * rad,
+                     -std::cos(a) * 24.0f, -40.0f - fx_noise(boss, 3.0f) * 70.0f,
+                     0.55f, 3.0f, 1.0f, 0.72f, 0.36f, -30.0f);
+        }
         boss.fireTimer -= dt;
         if (boss.fireTimer <= 0.0f) {
             boss.fireTimer = 1.25f;
             fire_aimed_fan(boss, lensX, lensY + 10.0f, playerX, playerY, 1, 0.0f, 215.0f,
                            7.0f, 6, 1.0f, 0.55f, 0.28f);
+            burst_fx(boss, lensX, lensY + 14.0f, 6, PI_F * 0.5f, 1.8f, 70.0f, 200.0f, 0.28f, 3.0f,
+                     1.0f, 0.58f, 0.28f, 90.0f);
         }
         if (window_done(boss)) {
             end_window(boss);
@@ -902,6 +1213,8 @@ static void update_leviathan(Boss& boss, float dt, float cameraTopY, float shaft
             boss.fireTimer = 0.5f;
             boss.secondaryTimer = 1.2f;
             boss.burstIndex = 0;
+            burst_fx(boss, lensX, lensY, 8, 0.0f, TAU_F, 60.0f, 170.0f, 0.3f, 3.0f,
+                     0.6f, 0.85f, 1.0f, 40.0f);
         }
     }
 }
@@ -934,11 +1247,25 @@ static void update_angler(Boss& boss, float dt, float cameraTopY, float shaftWid
     float muzzleY = bodyY + 46.0f;
 
     if (!exposing) {
+        // Exhaust smoke curling from the pod vents.
+        boss.fxTimer -= dt;
+        if (boss.fxTimer <= 0.0f) {
+            boss.fxTimer = 0.12f;
+            float side = (fx_noise(boss, 1.0f) < 0.5f) ? -1.0f : 1.0f;
+            spawn_fx(boss, boss.moveX + side * (46.0f + fx_noise(boss, 2.0f) * 10.0f),
+                     bodyY + 8.0f + fx_noise(boss, 3.0f) * 16.0f,
+                     side * 16.0f, -26.0f - fx_noise(boss, 4.0f) * 36.0f,
+                     0.6f, 4.0f, 0.62f, 0.62f, 0.70f, -25.0f);
+        }
         boss.fireTimer -= dt;
         if (boss.fireTimer <= 0.0f) {
             boss.fireTimer = 1.25f;
             fire_lob(boss, muzzleX, muzzleY, playerX, playerY, ANGLER_GRENADE_DAMAGE,
                      1.0f, 0.68f, 0.30f);
+            burst_fx(boss, muzzleX, muzzleY + 2.0f, 6, PI_F * 0.5f, 1.5f, 40.0f, 130.0f, 0.35f, 4.0f,
+                     0.95f, 0.66f, 0.30f, 90.0f);
+            burst_fx(boss, muzzleX, muzzleY + 2.0f, 4, PI_F * 0.5f, 1.2f, 20.0f, 70.0f, 0.5f, 4.0f,
+                     0.62f, 0.62f, 0.70f, -35.0f);
         }
         boss.secondaryTimer -= dt;
         if (boss.secondaryTimer <= 0.0f) {
@@ -947,6 +1274,10 @@ static void update_angler(Boss& boss, float dt, float cameraTopY, float shaftWid
                 fire_lob(boss, muzzleX, muzzleY, playerX + (float)k * 88.0f, playerY,
                          ANGLER_GRENADE_DAMAGE, 1.0f, 0.68f, 0.30f);
             }
+            burst_fx(boss, muzzleX, muzzleY + 2.0f, 10, PI_F * 0.5f, 1.9f, 40.0f, 150.0f, 0.38f, 4.0f,
+                     0.95f, 0.66f, 0.30f, 110.0f);
+            burst_fx(boss, muzzleX, muzzleY + 2.0f, 6, PI_F * 0.5f, 1.4f, 20.0f, 80.0f, 0.55f, 5.0f,
+                     0.62f, 0.62f, 0.70f, -35.0f);
         }
         if (boss.stateTimer >= ANGLER_HUNT_TIME) {
             boss.state = BossState::AnglerLure;
@@ -954,13 +1285,26 @@ static void update_angler(Boss& boss, float dt, float cameraTopY, float shaftWid
             boss.stateDuration = ANGLER_LURE_TIME;
             begin_window(boss, ANGLER_LURE_TIME, ANGLER_WINDOW_CAP);
             boss.fireTimer = 1.1f;
+            burst_fx(boss, boss.x, boss.y, 12, 0.0f, TAU_F, 90.0f, 240.0f, 0.38f, 3.0f,
+                     1.0f, 0.72f, 0.32f, 70.0f);
         }
     } else {
+        boss.fxTimer -= dt;
+        if (boss.fxTimer <= 0.0f) {
+            boss.fxTimer = 0.05f;
+            float a = fx_noise(boss, 1.0f) * TAU_F;
+            float rad = 22.0f + fx_noise(boss, 2.0f) * 12.0f;
+            spawn_fx(boss, boss.x + std::cos(a) * rad, boss.y + std::sin(a) * rad,
+                     -std::cos(a) * 24.0f, -45.0f - fx_noise(boss, 3.0f) * 75.0f,
+                     0.55f, 3.0f, 1.0f, 0.70f + 0.25f * fx_noise(boss, 4.0f), 0.30f, -30.0f);
+        }
         boss.fireTimer -= dt;
         if (boss.fireTimer <= 0.0f) {
             boss.fireTimer = 1.5f;
             fire_lob(boss, muzzleX, muzzleY, playerX, playerY, ANGLER_GRENADE_DAMAGE,
                      1.0f, 0.68f, 0.30f);
+            burst_fx(boss, muzzleX, muzzleY + 2.0f, 6, PI_F * 0.5f, 1.5f, 40.0f, 130.0f, 0.35f, 4.0f,
+                     1.0f, 0.72f, 0.32f, 90.0f);
         }
         if (window_done(boss)) {
             end_window(boss);
@@ -969,6 +1313,8 @@ static void update_angler(Boss& boss, float dt, float cameraTopY, float shaftWid
             boss.stateDuration = ANGLER_HUNT_TIME;
             boss.fireTimer = 0.7f;
             boss.secondaryTimer = 2.0f;
+            burst_fx(boss, boss.x, boss.y, 8, 0.0f, TAU_F, 60.0f, 170.0f, 0.3f, 3.0f,
+                     1.0f, 0.78f, 0.4f, 40.0f);
         }
     }
 }
@@ -1008,6 +1354,29 @@ static void update_jelly(Boss& boss, float dt, float cameraTopY, float shaftWidt
         boss.dropX = boss.moveX + ((boss.burstIndex & 1) ? 22.0f : -22.0f) - 11.0f;
         boss.dropY = bodyY + 44.0f;
         boss.burstIndex++;
+        burst_fx(boss, boss.dropX + 11.0f, boss.dropY, 8, PI_F * 0.5f, 1.8f, 40.0f, 150.0f, 0.34f, 3.0f,
+                 0.55f, 1.0f, 0.45f, 70.0f);
+        burst_fx(boss, boss.dropX + 11.0f, boss.dropY, 3, PI_F * 0.5f, 1.0f, 30.0f, 90.0f, 0.24f, 3.0f,
+                 0.9f, 1.0f, 0.8f, 0.0f);
+    }
+
+    // Pixel ambience: green reactor embers when exposed, dripping solder
+    // sparks while drifting.
+    boss.fxTimer -= dt;
+    if (boss.fxTimer <= 0.0f) {
+        if (exposing) {
+            boss.fxTimer = 0.05f;
+            float a = fx_noise(boss, 1.0f) * TAU_F;
+            float rad = 18.0f + fx_noise(boss, 2.0f) * 14.0f;
+            spawn_fx(boss, boss.x + std::cos(a) * rad, bodyY + std::sin(a) * rad,
+                     -std::cos(a) * 26.0f, -45.0f - fx_noise(boss, 3.0f) * 80.0f,
+                     0.55f, 3.0f, 0.5f + 0.3f * fx_noise(boss, 4.0f), 1.0f, 0.5f, -30.0f);
+        } else {
+            boss.fxTimer = 0.13f;
+            spawn_fx(boss, boss.moveX - 44.0f + fx_noise(boss, 1.0f) * 88.0f, bodyY + 46.0f,
+                     (fx_noise(boss, 2.0f) - 0.5f) * 24.0f, 30.0f + fx_noise(boss, 3.0f) * 70.0f,
+                     0.75f, 2.0f, 0.35f, 0.9f, 0.45f, 200.0f);
+        }
     }
 
     if (exposing) {
@@ -1018,6 +1387,8 @@ static void update_jelly(Boss& boss, float dt, float cameraTopY, float shaftWidt
             boss.stateDuration = JELLY_DRIFT_TIME;
             boss.fireTimer = 1.6f;
             boss.burstIndex = 0;
+            burst_fx(boss, boss.x, bodyY, 8, 0.0f, TAU_F, 60.0f, 170.0f, 0.3f, 3.0f,
+                     0.45f, 0.95f, 0.5f, 40.0f);
         }
     } else if (boss.stateTimer >= JELLY_DRIFT_TIME) {
         boss.state = BossState::JellyExpose;
@@ -1025,6 +1396,8 @@ static void update_jelly(Boss& boss, float dt, float cameraTopY, float shaftWidt
         boss.stateDuration = JELLY_EXPOSE_TIME;
         begin_window(boss, JELLY_EXPOSE_TIME, JELLY_WINDOW_CAP);
         boss.fireTimer = 1.5f;
+        burst_fx(boss, boss.x, bodyY, 14, 0.0f, TAU_F, 90.0f, 250.0f, 0.38f, 3.0f,
+                 0.5f, 1.0f, 0.5f, 60.0f);
     }
 }
 
@@ -1075,6 +1448,7 @@ void boss_update(Boss& boss, float deltaTime, float cameraTopY, float shaftWidth
         default:
             break;
     }
+    update_fx(boss, dt);
 }
 
 // ---------------------------------------------------------------------------
@@ -1095,6 +1469,7 @@ int boss_damage(Boss& boss, int amount) {
     boss.health -= amount;
     boss.phaseDamageDealt += (float)amount;
     boss.hitFlashTimer = HIT_FLASH_DURATION;
+    audio_play(Sfx::BossHit);
     return amount;
 }
 
@@ -1117,6 +1492,15 @@ int boss_apply_bullet_hits(Boss& boss, BulletSystem& bullets, ExplosionSystem& e
         int dealt = boss_damage(boss, bullet.damage);
         totalDealt += dealt;
 
+        if (dealt > 0) {
+            float ar = 1.0f, ag = 0.8f, ab = 0.4f;
+            boss_accent_color(boss.type, &ar, &ag, &ab);
+            float ang = std::atan2(-bullet.velocityY, -bullet.velocityX);
+            burst_fx(boss, bullet.x, bullet.y, 5, ang, 1.8f, 70.0f, 210.0f, 0.24f, 3.0f,
+                     1.0f, 0.92f, 0.55f, 140.0f);
+            burst_fx(boss, bullet.x, bullet.y, 4, ang, 1.6f, 50.0f, 170.0f, 0.28f, 3.0f,
+                     ar, ag, ab, 80.0f);
+        }
         if (bullet.upgrade == BulletUpgrade::Explosive) {
             explosion_system_spawn(explosions, bullet.x, bullet.y, 75.0f);
         }
@@ -1142,7 +1526,16 @@ int boss_apply_area_damage(Boss& boss, float x, float y, float radius, int damag
     float dy = closestY - y;
     if (dx * dx + dy * dy > radius * radius) return 0;
 
-    return boss_damage(boss, damage);
+    int dealt = boss_damage(boss, damage);
+    if (dealt > 0) {
+        float ar = 1.0f, ag = 0.8f, ab = 0.4f;
+        boss_accent_color(boss.type, &ar, &ag, &ab);
+        burst_fx(boss, closestX, closestY, 8, 0.0f, TAU_F, 80.0f, 230.0f, 0.3f, 3.0f,
+                 1.0f, 0.9f, 0.5f, 180.0f);
+        burst_fx(boss, closestX, closestY, 6, 0.0f, TAU_F, 60.0f, 180.0f, 0.32f, 3.0f,
+                 ar, ag, ab, 120.0f);
+    }
+    return dealt;
 }
 
 bool boss_hazard_hits_player(const Boss& boss, float px, float py, float pw, float ph,
@@ -1169,6 +1562,10 @@ bool boss_shot_hits_player(Boss& boss, float px, float py, float pw, float ph,
         float dy = shot.y - closestY;
         if (dx * dx + dy * dy <= shot.radius * shot.radius) {
             if (outDamage) *outDamage = shot.damage;
+            burst_fx(boss, shot.x, shot.y, 8, 0.0f, TAU_F, 60.0f, 180.0f, 0.3f, 3.0f,
+                     shot.r, shot.g, shot.b, 140.0f);
+            burst_fx(boss, shot.x, shot.y, 4, 0.0f, TAU_F, 40.0f, 120.0f, 0.22f, 3.0f,
+                     1.0f, 1.0f, 0.9f, 0.0f);
             shot.active = false;
             return true;
         }
@@ -1191,22 +1588,49 @@ void boss_spawn_death_explosions(const Boss& boss, ExplosionSystem& explosions) 
 }
 
 // ---------------------------------------------------------------------------
-// Rendering helpers
+// Pixel-art rendering helpers
 // ---------------------------------------------------------------------------
 
-static void draw_hazard_stripes(float x, float y, float w, float h, float alpha) {
-    renderer_draw_rect(x, y, w, h, 0.95f, 0.78f, 0.15f, alpha);
-    for (float sx = x; sx < x + w; sx += 14.0f) {
-        float cw = 7.0f;
-        if (sx + cw > x + w) cw = x + w - sx;
-        renderer_draw_rect(sx, y, cw, h, 0.10f, 0.10f, 0.13f, alpha);
-    }
+// Hollow square ring built from four rects; the chunky pixel-art equivalent
+// of renderer_draw_circle for shockwaves, glows and bursts.
+static void draw_pixel_ring(float cx, float cy, float half, float thick,
+                            float r, float g, float b, float a) {
+    if (half <= 0.0f || thick <= 0.0f) return;
+    if (thick > half) thick = half;
+    renderer_draw_rect(cx - half, cy - half, half * 2.0f, thick, r, g, b, a);
+    renderer_draw_rect(cx - half, cy + half - thick, half * 2.0f, thick, r, g, b, a);
+    renderer_draw_rect(cx - half, cy - half + thick, thick, half * 2.0f - thick * 2.0f, r, g, b, a);
+    renderer_draw_rect(cx + half - thick, cy - half + thick, thick, half * 2.0f - thick * 2.0f, r, g, b, a);
 }
 
-static void draw_bolt(float x, float y, float r, float br, float bg, float bb) {
-    renderer_draw_circle(x, y, r + 1.0f, 0.05f, 0.06f, 0.09f, 1.0f);
-    renderer_draw_circle(x, y, r, br, bg, bb, 1.0f);
-    renderer_draw_circle(x - r * 0.3f, y - r * 0.3f, r * 0.35f, 1.0f, 1.0f, 1.0f, 0.5f);
+// A square puff of steam / smoke / muzzle flare (pixel-art round blob).
+static void draw_pixel_puff(float cx, float cy, float half, float r, float g, float b, float a) {
+    if (half <= 0.0f) return;
+    renderer_draw_rect(cx - half, cy - half, half * 2.0f, half * 2.0f, r, g, b, a);
+    renderer_draw_rect(cx - half * 0.5f, cy - half * 0.5f, half, half, 1.0f, 1.0f, 1.0f, a * 0.55f);
+}
+
+// Fat pixel hose following a quadratic bezier, built from 4 px grid-snapped
+// square links: dark outline, steel body, bright highlight pass.
+static void draw_pixel_hose(float ax, float ay, float cx, float cy, float bx, float by) {
+    static const float TH[3] = { 12.0f, 8.0f, 4.0f };
+    static const float CR[3] = { 0.05f, 0.38f, 0.66f };
+    static const float CG[3] = { 0.06f, 0.42f, 0.72f };
+    static const float CB[3] = { 0.09f, 0.54f, 0.86f };
+    static const float CA[3] = { 1.0f, 1.0f, 0.85f };
+    const int SEGS = 11;
+    for (int pass = 0; pass < 3; pass++) {
+        float th = TH[pass];
+        for (int k = 0; k <= SEGS; k++) {
+            float t = (float)k / (float)SEGS;
+            float u = 1.0f - t;
+            float x = u * u * ax + 2.0f * u * t * cx + t * t * bx;
+            float y = u * u * ay + 2.0f * u * t * cy + t * t * by;
+            x = std::floor(x / 4.0f) * 4.0f;
+            y = std::floor(y / 4.0f) * 4.0f;
+            renderer_draw_rect(x - th * 0.5f, y - th * 0.5f, th, th, CR[pass], CG[pass], CB[pass], CA[pass]);
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1253,6 +1677,11 @@ static void draw_embosser(const Boss& boss) {
             renderer_draw_rect(sx - 7.0f, rodTop, 14.0f, top - rodTop, 0.05f, 0.06f, 0.09f, 1.0f);
             renderer_draw_rect(sx - 4.0f, rodTop, 8.0f, top - rodTop, 0.30f, 0.34f, 0.44f, 1.0f);
             renderer_draw_rect(sx - 3.0f, rodTop, 2.0f, top - rodTop, 0.55f, 0.61f, 0.76f, 0.8f);
+            for (float cy = rodTop + 14.0f; cy < top - 8.0f; cy += 36.0f) {
+                renderer_draw_rect(sx - 7.0f, cy, 14.0f, 6.0f, 0.05f, 0.06f, 0.09f, 1.0f);
+                renderer_draw_rect(sx - 5.0f, cy + 1.0f, 10.0f, 4.0f, 0.44f, 0.48f, 0.60f, 1.0f);
+                renderer_draw_rect(sx - 4.0f, cy + 1.0f, 3.0f, 2.0f, 0.70f, 0.76f, 0.90f, 1.0f);
+            }
         }
         float rodW = 42.0f;
         renderer_draw_rect(px - rodW * 0.5f - 3.0f, rodTop, rodW + 6.0f, top - rodTop,
@@ -1269,36 +1698,12 @@ static void draw_embosser(const Boss& boss) {
                            0.64f, 0.70f, 0.84f, 0.45f);
     }
 
-    // Drop shadow + press block.
+    // Drop shadow + pixel-art press block.
+    const BossSpriteSet& sp = boss_sprites_get();
     renderer_draw_rect(left + 6.0f, top + 6.0f, EMBOSS_PRESS_W, EMBOSS_PRESS_H, 0.0f, 0.0f, 0.0f, 0.22f);
     renderer_draw_rect(left - 3.0f, top - 3.0f, EMBOSS_PRESS_W + 6.0f, EMBOSS_PRESS_H + 6.0f,
                        0.05f, 0.06f, 0.09f, 1.0f);
-    renderer_draw_rect(left, top, EMBOSS_PRESS_W, EMBOSS_PRESS_H, 0.33f, 0.37f, 0.48f, 1.0f);
-    renderer_draw_rect(left, top, EMBOSS_PRESS_W, 8.0f, 0.56f, 0.62f, 0.78f, 1.0f);
-    renderer_draw_rect(left, top + 8.0f, EMBOSS_PRESS_W, 3.0f, 0.42f, 0.47f, 0.60f, 1.0f);
-    renderer_draw_rect(left, top + EMBOSS_PRESS_H - 10.0f, EMBOSS_PRESS_W, 10.0f,
-                       0.22f, 0.25f, 0.33f, 1.0f);
-    // Copper bands.
-    renderer_draw_rect(left, top + 18.0f, EMBOSS_PRESS_W, 12.0f, 0.62f, 0.42f, 0.26f, 1.0f);
-    renderer_draw_rect(left, top + 18.0f, EMBOSS_PRESS_W, 3.0f, 0.85f, 0.64f, 0.40f, 1.0f);
-    renderer_draw_rect(left, top + 27.0f, EMBOSS_PRESS_W, 3.0f, 0.42f, 0.28f, 0.18f, 1.0f);
-    renderer_draw_rect(left, top + 50.0f, EMBOSS_PRESS_W, 7.0f, 0.50f, 0.34f, 0.22f, 1.0f);
-    // Stamp emblem.
-    renderer_draw_circle(px, py - 6.0f, 19.0f, 0.12f, 0.13f, 0.17f, 1.0f);
-    renderer_draw_circle(px, py - 6.0f, 15.0f, 0.44f, 0.48f, 0.60f, 1.0f);
-    renderer_draw_circle(px, py - 6.0f, 8.0f, 0.20f, 0.22f, 0.30f, 1.0f);
-    renderer_draw_circle(px, py - 6.0f, 4.0f, 0.88f, 0.62f, 0.30f, 1.0f);
-    // Vent slots on the cheeks.
-    for (int v = 0; v < 4; v++) {
-        renderer_draw_rect(left + 10.0f, top + 34.0f + (float)v * 6.0f, 26.0f, 3.0f, 0.10f, 0.11f, 0.15f, 0.9f);
-        renderer_draw_rect(left + EMBOSS_PRESS_W - 36.0f, top + 34.0f + (float)v * 6.0f, 26.0f, 3.0f,
-                           0.10f, 0.11f, 0.15f, 0.9f);
-    }
-    draw_hazard_stripes(left + 4.0f, top + 63.0f, EMBOSS_PRESS_W - 8.0f, 8.0f, 1.0f);
-    draw_bolt(left + 9.0f, top + 8.0f, 3.5f, 0.6f, 0.65f, 0.78f);
-    draw_bolt(left + EMBOSS_PRESS_W - 9.0f, top + 8.0f, 3.5f, 0.6f, 0.65f, 0.78f);
-    draw_bolt(left + 9.0f, top + 58.0f, 3.0f, 0.6f, 0.65f, 0.78f);
-    draw_bolt(left + EMBOSS_PRESS_W - 9.0f, top + 58.0f, 3.0f, 0.6f, 0.65f, 0.78f);
+    sprite_draw(sp.embossPress, left, top, 2.0f, false);
     if (boss.hitFlashTimer > 0.0f && boss.weakPointExposed) {
         renderer_draw_rect(left, top, EMBOSS_PRESS_W, EMBOSS_PRESS_H, 1.0f, 0.95f, 0.85f, 0.28f);
     }
@@ -1342,7 +1747,8 @@ static void draw_embosser(const Boss& boss) {
         float p = 1.0f - clampf(boss.impactTimer / 0.35f, 0.0f, 1.0f);
         float bx = boss.pressX;
         float by = boss.pressY + EMBOSS_PRESS_H * 0.5f;
-        renderer_draw_circle(bx, by, 36.0f + 64.0f * p, 1.0f, 0.7f, 0.3f, 0.20f * (1.0f - p));
+        draw_pixel_ring(bx, by, 24.0f + 44.0f * p, 8.0f, 1.0f, 0.7f, 0.3f, 0.22f * (1.0f - p));
+        draw_pixel_ring(bx, by, 12.0f + 26.0f * p, 6.0f, 1.0f, 0.9f, 0.55f, 0.30f * (1.0f - p));
         for (int i = 0; i < 12; i++) {
             float dir = (i % 2 == 0) ? -1.0f : 1.0f;
             float spread = 0.5f + 0.22f * (float)(i / 2);
@@ -1363,19 +1769,25 @@ static void draw_embosser(const Boss& boss) {
 // ---------------------------------------------------------------------------
 
 static void draw_hydra(const Boss& boss) {
+    const BossSpriteSet& sp = boss_sprites_get();
     float barY = boss.cameraTopY + 86.0f;
     float mx = boss.moveX;
 
-    // Cables dropping from the gantry.
+    // Cables dropping from the gantry (pixel chain with riveted clamps).
     for (int s = -1; s <= 1; s += 2) {
         float cx = mx + (float)s * 78.0f;
         renderer_draw_rect(cx - 5.0f, boss.cameraTopY, 10.0f, barY - boss.cameraTopY - 10.0f,
                            0.10f, 0.11f, 0.15f, 1.0f);
         renderer_draw_rect(cx - 2.0f, boss.cameraTopY, 4.0f, barY - boss.cameraTopY - 10.0f,
                            0.34f, 0.38f, 0.48f, 1.0f);
+        for (float cy = boss.cameraTopY + 10.0f; cy < barY - 18.0f; cy += 24.0f) {
+            renderer_draw_rect(cx - 7.0f, cy, 14.0f, 8.0f, 0.05f, 0.06f, 0.09f, 1.0f);
+            renderer_draw_rect(cx - 5.0f, cy + 1.0f, 10.0f, 6.0f, 0.44f, 0.48f, 0.60f, 1.0f);
+            renderer_draw_rect(cx - 4.0f, cy + 1.0f, 3.0f, 2.0f, 0.70f, 0.76f, 0.90f, 1.0f);
+        }
     }
 
-    // Flexible hoses from the manifold to each nozzle pod.
+    // Fat pixel hoses from the manifold to each nozzle pod.
     for (int i = 0; i < 3; i++) {
         float ax = mx + HYDRA_HEAD_OFFSETS[i] * 0.55f;
         float ay = barY + 12.0f;
@@ -1383,133 +1795,104 @@ static void draw_hydra(const Boss& boss) {
         float by = boss.headY[i] - 6.0f;
         float cx = ax + (bx - ax) * 0.2f;
         float cy = ay + 58.0f;
-        float prevX = ax;
-        float prevY = ay;
-        const int SEGS = 8;
-        for (int k = 1; k <= SEGS; k++) {
-            float t = (float)k / (float)SEGS;
-            float u = 1.0f - t;
-            float x = u * u * ax + 2.0f * u * t * cx + t * t * bx;
-            float y = u * u * ay + 2.0f * u * t * cy + t * t * by;
-            renderer_draw_line(prevX, prevY, x, y, 10.0f, 0.05f, 0.06f, 0.09f, 1.0f);
-            renderer_draw_line(prevX, prevY, x, y, 6.0f, 0.38f, 0.42f, 0.54f, 1.0f);
-            renderer_draw_line(prevX, prevY, x, y, 2.0f, 0.66f, 0.72f, 0.86f, 0.8f);
-            prevX = x;
-            prevY = y;
-        }
+        draw_pixel_hose(ax, ay, cx, cy, bx, by);
     }
 
-    // Riveted manifold bar.
-    float ml = mx - 105.0f;
-    float mt = barY - 15.0f;
-    renderer_draw_rect(ml - 3.0f, mt - 3.0f, 216.0f, 36.0f, 0.05f, 0.06f, 0.09f, 1.0f);
-    renderer_draw_rect(ml, mt, 210.0f, 30.0f, 0.33f, 0.37f, 0.48f, 1.0f);
-    renderer_draw_rect(ml, mt, 210.0f, 6.0f, 0.56f, 0.62f, 0.78f, 1.0f);
-    renderer_draw_rect(ml, mt + 24.0f, 210.0f, 6.0f, 0.20f, 0.23f, 0.30f, 1.0f);
-    renderer_draw_rect(ml, mt + 12.0f, 210.0f, 8.0f, 0.62f, 0.42f, 0.26f, 1.0f);
-    renderer_draw_rect(ml, mt + 12.0f, 210.0f, 2.0f, 0.85f, 0.64f, 0.40f, 1.0f);
-    for (int b = 0; b < 6; b++) {
-        draw_bolt(ml + 16.0f + (float)b * 35.6f, mt + 6.0f, 3.0f, 0.60f, 0.65f, 0.78f);
-    }
+    // Riveted manifold bar (pixel sprite 106x16 @2x).
+    renderer_draw_rect(mx - 109.0f, barY - 19.0f, 218.0f, 38.0f, 0.05f, 0.06f, 0.09f, 1.0f);
+    sprite_draw(sp.hydraManifold, mx - 106.0f, barY - 16.0f, 2.0f, false);
+    float feed = 0.5f + 0.5f * std::sin(boss.age * 7.0f);
+    renderer_draw_rect(mx - 6.0f, barY - 12.0f, 12.0f, 4.0f, 0.35f, 0.85f, 1.0f, 0.40f + 0.40f * feed);
 
     // Ink heart tank hanging under the manifold.
     float hx = boss.x;
     float hy = boss.y;
     for (int s = -1; s <= 1; s += 2) {
-        renderer_draw_rect(hx + (float)s * 20.0f - 4.0f, barY + 12.0f, 8.0f, (hy - 30.0f) - (barY + 12.0f),
-                           0.05f, 0.06f, 0.09f, 1.0f);
-        renderer_draw_rect(hx + (float)s * 20.0f - 1.5f, barY + 12.0f, 3.0f, (hy - 30.0f) - (barY + 12.0f),
-                           0.40f, 0.44f, 0.56f, 1.0f);
+        renderer_draw_rect(hx + (float)s * 20.0f - 4.0f, barY + 12.0f, 8.0f,
+                           (hy - 30.0f) - (barY + 12.0f), 0.05f, 0.06f, 0.09f, 1.0f);
+        renderer_draw_rect(hx + (float)s * 20.0f - 1.5f, barY + 12.0f, 3.0f,
+                           (hy - 30.0f) - (barY + 12.0f), 0.40f, 0.44f, 0.56f, 1.0f);
+        for (float cy = barY + 22.0f; cy < hy - 34.0f; cy += 22.0f) {
+            renderer_draw_rect(hx + (float)s * 20.0f - 6.0f, cy, 12.0f, 6.0f, 0.05f, 0.06f, 0.09f, 1.0f);
+            renderer_draw_rect(hx + (float)s * 20.0f - 4.0f, cy + 1.0f, 8.0f, 4.0f, 0.44f, 0.48f, 0.60f, 1.0f);
+        }
     }
     if (boss.weakPointExposed) {
         float pulse = 0.5f + 0.5f * std::sin(boss.age * 8.0f);
-        renderer_draw_circle(hx, hy, 46.0f + pulse * 5.0f, 1.0f, 0.3f, 0.75f, 0.12f + 0.06f * pulse);
-        renderer_draw_circle(hx, hy, 36.0f, 1.0f, 0.35f, 0.8f, 0.20f);
-        renderer_draw_circle(hx, hy, 29.0f, 0.06f, 0.06f, 0.10f, 1.0f);
-        renderer_draw_circle(hx, hy, 26.0f, 0.42f, 0.12f, 0.42f, 1.0f);
-        renderer_draw_circle(hx, hy, 21.0f, 0.85f, 0.25f, 0.75f, 1.0f);
-        renderer_draw_circle(hx - 3.0f, hy - 3.0f, 13.0f, 1.0f, 0.45f, 0.88f, 0.9f);
-        renderer_draw_circle(hx - 8.0f, hy - 9.0f, 6.0f, 1.0f, 0.9f, 1.0f, 0.95f);
+        renderer_draw_rect(hx - 50.0f, hy - 50.0f, 100.0f, 100.0f, 1.0f, 0.3f, 0.75f, 0.10f + 0.05f * pulse);
+        draw_pixel_ring(hx, hy, 40.0f + pulse * 4.0f, 6.0f, 1.0f, 0.35f, 0.8f, 0.28f);
+        sprite_draw(sp.hydraTankOpen, hx - 36.0f, hy - 36.0f, 2.0f, false);
+        // Swirling pixel motes orbiting the exposed heart.
         for (int s = 0; s < 2; s++) {
             float a0 = boss.age * (s ? -2.2f : 2.6f) + (float)s * 1.7f;
-            float prevX = hx;
-            float prevY = hy;
             for (int k = 1; k <= 5; k++) {
                 float a = a0 + (float)k * 0.35f;
-                float rr = 8.0f + (float)k * 2.5f;
+                float rr = 16.0f + (float)k * 5.0f;
                 float x = hx + std::cos(a) * rr;
                 float y = hy + std::sin(a) * rr;
-                if (k > 1) renderer_draw_line(prevX, prevY, x, y, 3.0f, 0.35f, 0.9f, 1.0f, 0.7f);
-                prevX = x;
-                prevY = y;
+                float sz = 6.0f - (float)k * 0.6f;
+                renderer_draw_rect(std::floor(x / 2.0f) * 2.0f - sz * 0.5f,
+                                   std::floor(y / 2.0f) * 2.0f - sz * 0.5f,
+                                   sz, sz, 0.55f, 1.0f, 1.0f, 0.75f);
             }
         }
         float healthFraction = (float)boss.health / (float)boss.maxHealth;
         int cracks = (int)((1.0f - healthFraction) * 6.0f);
         for (int i = 0; i < cracks; i++) {
             float a = (float)i * 1.3f + 0.3f;
-            renderer_draw_rect(hx + std::cos(a) * 16.0f - 2.0f, hy + std::sin(a) * 16.0f - 2.0f,
+            renderer_draw_rect(hx + std::cos(a) * 32.0f - 2.0f, hy + std::sin(a) * 32.0f - 2.0f,
                                4.0f, 4.0f, 0.10f, 0.05f, 0.10f, 0.9f);
-            renderer_draw_rect(hx + std::cos(a) * 23.0f - 1.5f, hy + std::sin(a) * 23.0f - 1.5f,
+            renderer_draw_rect(hx + std::cos(a) * 46.0f - 1.5f, hy + std::sin(a) * 46.0f - 1.5f,
                                3.0f, 3.0f, 0.10f, 0.05f, 0.10f, 0.8f);
         }
         if (boss.hitFlashTimer > 0.0f) {
-            renderer_draw_circle(hx, hy, 26.0f, 1.0f, 1.0f, 1.0f, 0.5f);
+            renderer_draw_rect(hx - 36.0f, hy - 36.0f, 72.0f, 72.0f, 1.0f, 1.0f, 1.0f, 0.35f);
         }
     } else {
-        renderer_draw_circle(hx, hy, 34.0f, 0.05f, 0.06f, 0.09f, 1.0f);
-        renderer_draw_circle(hx, hy, 31.0f, 0.34f, 0.38f, 0.49f, 1.0f);
-        renderer_draw_circle(hx - 4.0f, hy - 5.0f, 22.0f, 0.44f, 0.49f, 0.63f, 0.9f);
-        for (int b = -2; b <= 2; b++) {
-            renderer_draw_rect(hx + (float)b * 10.0f - 4.0f, hy - 24.0f, 8.0f, 48.0f,
-                               0.22f, 0.25f, 0.33f, 1.0f);
-            renderer_draw_rect(hx + (float)b * 10.0f - 4.0f, hy - 24.0f, 8.0f, 3.0f,
-                               0.45f, 0.50f, 0.62f, 1.0f);
-        }
-        renderer_draw_rect(hx - 30.0f, hy - 5.0f, 60.0f, 10.0f, 0.55f, 0.38f, 0.24f, 1.0f);
-        renderer_draw_rect(hx - 30.0f, hy - 5.0f, 60.0f, 3.0f, 0.80f, 0.60f, 0.38f, 1.0f);
-        draw_bolt(hx - 34.0f, hy, 4.0f, 0.6f, 0.65f, 0.78f);
-        draw_bolt(hx + 34.0f, hy, 4.0f, 0.6f, 0.65f, 0.78f);
+        sprite_draw(sp.hydraTank, hx - 36.0f, hy - 36.0f, 2.0f, false);
         float pulse = 0.5f + 0.5f * std::sin(boss.age * 9.0f);
-        renderer_draw_circle(hx, hy - 26.0f, 4.0f, 1.0f, 0.2f, 0.2f, 0.4f + 0.5f * pulse);
+        renderer_draw_rect(hx - 4.0f, hy - 4.0f, 8.0f, 8.0f, 1.0f, 0.2f, 0.2f, 0.25f + 0.45f * pulse);
+        renderer_draw_rect(hx - 2.0f, hy - 2.0f, 4.0f, 4.0f, 1.0f, 0.6f, 0.5f, 0.5f + 0.4f * pulse);
+        if (boss.hitFlashTimer > 0.0f) {
+            renderer_draw_rect(hx - 36.0f, hy - 36.0f, 72.0f, 72.0f, 1.0f, 1.0f, 1.0f, 0.25f);
+        }
     }
 
-    // Nozzle pods.
+    // Nozzle pods (pixel sprite 30x30 @2x; pod centre at grid cell 15,13).
     for (int i = 0; i < 3; i++) {
         float px = boss.headX[i];
         float py = boss.headY[i];
         float pulse = 0.5f + 0.5f * std::sin(boss.age * 10.0f + (float)i * 1.7f);
-        renderer_draw_circle(px, py, 20.0f, 0.05f, 0.06f, 0.09f, 1.0f);
-        renderer_draw_circle(px, py, 17.5f, 0.34f, 0.38f, 0.49f, 1.0f);
-        renderer_draw_circle(px - 4.0f, py - 5.0f, 11.0f, 0.50f, 0.56f, 0.70f, 0.9f);
-        renderer_draw_rect(px - 17.0f, py - 3.0f, 34.0f, 8.0f, 0.62f, 0.42f, 0.26f, 1.0f);
-        renderer_draw_rect(px - 17.0f, py - 3.0f, 34.0f, 2.0f, 0.85f, 0.64f, 0.40f, 1.0f);
-        renderer_draw_rect(px - 2.0f, py - 10.0f, 4.0f, 20.0f, 0.20f, 0.23f, 0.30f, 0.8f);
-        renderer_draw_rect(px - 7.0f, py + 13.0f, 14.0f, 12.0f, 0.05f, 0.06f, 0.09f, 1.0f);
-        renderer_draw_rect(px - 5.0f, py + 13.0f, 10.0f, 10.0f, 0.30f, 0.34f, 0.44f, 1.0f);
+        sprite_draw(sp.hydraPod, px - 30.0f, py - 26.0f, 2.0f, false);
         float gr = boss.weakPointExposed ? 1.0f : 0.35f;
         float gg = boss.weakPointExposed ? 0.35f : 0.88f;
         float gb = boss.weakPointExposed ? 0.82f : 1.0f;
         if (boss.state == BossState::HydraBarrage) {
-            renderer_draw_circle(px, py + 25.0f, 8.0f + 2.0f * pulse, gr, gg, gb, 0.25f + 0.15f * pulse);
-            renderer_draw_circle(px, py + 24.0f, 4.0f, gr, gg, gb, 0.9f);
-            renderer_draw_circle(px, py + 24.0f, 2.0f, 1.0f, 1.0f, 1.0f, 0.9f);
+            float gw = 12.0f + 4.0f * pulse;
+            renderer_draw_rect(px - gw * 0.5f, py + 24.0f, gw, 6.0f, gr, gg, gb, 0.25f + 0.15f * pulse);
+            renderer_draw_rect(px - 4.0f, py + 25.0f, 8.0f, 4.0f, gr, gg, gb, 0.9f);
+            renderer_draw_rect(px - 2.0f, py + 26.0f, 4.0f, 2.0f, 1.0f, 1.0f, 1.0f, 0.9f);
         } else {
-            renderer_draw_circle(px, py + 24.0f, 3.5f, gr, gg, gb, 0.75f);
+            renderer_draw_rect(px - 2.0f, py + 25.0f, 4.0f, 4.0f, gr, gg, gb, 0.75f);
         }
         if (boss.headRecoil[i] > 0.3f) {
-            renderer_draw_circle(px, py + 26.0f, 8.0f + (1.0f - boss.headRecoil[i]) * 10.0f,
-                                 gr, gg, gb, 0.35f * boss.headRecoil[i]);
+            float q = 1.0f - boss.headRecoil[i];
+            draw_pixel_puff(px, py + 30.0f + q * 6.0f, 5.0f + q * 6.0f,
+                            gr, gg, gb, 0.35f * boss.headRecoil[i]);
         }
         if (boss.state == BossState::HydraVent) {
             for (int s = 0; s < 4; s++) {
                 float seed = (float)i * 3.1f + (float)s * 1.7f;
                 float life = std::fmod(boss.age * (0.6f + 0.1f * (float)s) + seed, 1.0f);
                 float sx = px + std::sin(seed + life * 4.0f) * 10.0f;
-                float sy = py + 26.0f + life * 46.0f;
-                float sr = 4.0f + life * 9.0f;
-                renderer_draw_circle(sx, sy, sr, 0.85f, 0.95f, 1.0f, 0.22f * (1.0f - life));
+                float sy = py + 32.0f + life * 46.0f;
+                float sr = 3.0f + life * 6.0f;
+                draw_pixel_puff(std::floor(sx / 4.0f) * 4.0f, std::floor(sy / 4.0f) * 4.0f,
+                                sr, 0.85f, 0.95f, 1.0f, 0.30f * (1.0f - life));
             }
+        }
+        if (boss.hitFlashTimer > 0.0f) {
+            renderer_draw_rect(px - 30.0f, py - 26.0f, 60.0f, 60.0f, 1.0f, 1.0f, 1.0f, 0.16f);
         }
     }
 }
@@ -1518,31 +1901,33 @@ static void draw_hydra(const Boss& boss) {
 // THE SHREDDER rendering
 // ---------------------------------------------------------------------------
 
+static void draw_tiled_row(const SpriteTexture& tex, int texWidth, float y, float width, float scale);
+
 static void draw_shredder(const Boss& boss) {
+    const BossSpriteSet& sp = boss_sprites_get();
     float cy = boss.cameraTopY + 122.0f;
     float mx = boss.moveX;
     float railY = boss.cameraTopY + 22.0f;
 
-    // Overhead rail.
-    renderer_draw_rect(0.0f, railY, boss.shaftWidth, 18.0f, 0.05f, 0.06f, 0.09f, 1.0f);
-    renderer_draw_rect(0.0f, railY + 2.0f, boss.shaftWidth, 14.0f, 0.28f, 0.32f, 0.41f, 1.0f);
-    renderer_draw_rect(0.0f, railY + 3.0f, boss.shaftWidth, 4.0f, 0.46f, 0.52f, 0.66f, 1.0f);
-    for (float rx = 12.0f; rx < boss.shaftWidth; rx += 36.0f) {
-        draw_bolt(rx, railY + 9.0f, 3.0f, 0.55f, 0.60f, 0.72f);
-    }
+    // Overhead riveted pixel rail (16x9 tiles @2x).
+    draw_tiled_row(sp.shredRail, sp.shredRailWidth, railY, boss.shaftWidth, 2.0f);
 
-    // Trolley + support arms holding the carriage.
-    float tx = mx - 46.0f;
+    // Armoured trolley block + riveted support arms holding the carriage.
     float ty = railY + 18.0f;
+    renderer_draw_rect(mx - 50.0f, ty - 1.0f, 100.0f, 22.0f, 0.05f, 0.06f, 0.09f, 1.0f);
+    sprite_draw(sp.shredTrolley, mx - 48.0f, ty, 2.0f, false);
     renderer_draw_rect(mx - 30.0f, ty + 14.0f, 12.0f, cy - 36.0f - (ty + 14.0f), 0.10f, 0.11f, 0.15f, 1.0f);
     renderer_draw_rect(mx + 18.0f, ty + 14.0f, 12.0f, cy - 36.0f - (ty + 14.0f), 0.10f, 0.11f, 0.15f, 1.0f);
     renderer_draw_rect(mx - 27.0f, ty + 14.0f, 4.0f, cy - 36.0f - (ty + 14.0f), 0.45f, 0.50f, 0.64f, 0.9f);
     renderer_draw_rect(mx + 21.0f, ty + 14.0f, 4.0f, cy - 36.0f - (ty + 14.0f), 0.45f, 0.50f, 0.64f, 0.9f);
-    renderer_draw_rect(tx - 2.0f, ty - 2.0f, 96.0f, 22.0f, 0.05f, 0.06f, 0.09f, 1.0f);
-    renderer_draw_rect(tx, ty, 92.0f, 18.0f, 0.36f, 0.40f, 0.51f, 1.0f);
-    renderer_draw_rect(tx, ty, 92.0f, 4.0f, 0.60f, 0.65f, 0.80f, 1.0f);
-    draw_bolt(tx + 10.0f, ty + 11.0f, 3.0f, 0.60f, 0.65f, 0.78f);
-    draw_bolt(tx + 82.0f, ty + 11.0f, 3.0f, 0.60f, 0.65f, 0.78f);
+    for (int side = -1; side <= 1; side += 2) {
+        float sx = mx + (float)side * 24.0f;
+        for (float ay = ty + 24.0f; ay < cy - 40.0f; ay += 28.0f) {
+            renderer_draw_rect(sx - 8.0f, ay, 16.0f, 6.0f, 0.05f, 0.06f, 0.09f, 1.0f);
+            renderer_draw_rect(sx - 6.0f, ay + 1.0f, 12.0f, 4.0f, 0.44f, 0.48f, 0.60f, 1.0f);
+            renderer_draw_rect(sx - 5.0f, ay + 1.0f, 3.0f, 2.0f, 0.70f, 0.76f, 0.90f, 1.0f);
+        }
+    }
 
     // Cutting beams (drawn first so the blades sit over their origin).
     float beamTop = cy + 18.0f;
@@ -1559,10 +1944,10 @@ static void draw_shredder(const Boss& boss) {
                                    1.0f, 0.55f, 0.30f, 0.75f * flick);
                 renderer_draw_rect(bx - 3.0f, beamTop, 6.0f, beamBottom - beamTop,
                                    1.0f, 0.95f, 0.80f, 0.95f * flick);
-                for (int sp = 0; sp < 6; sp++) {
-                    float sy = boss.cameraTopY + 190.0f + (float)sp * 100.0f +
-                               std::fmod(boss.age * 180.0f + (float)sp * 47.0f, 100.0f);
-                    renderer_draw_rect(bx - 12.0f + (float)((sp * 13) % 22), sy, 3.0f, 3.0f,
+                for (int spark = 0; spark < 6; spark++) {
+                    float sy = boss.cameraTopY + 190.0f + (float)spark * 100.0f +
+                               std::fmod(boss.age * 180.0f + (float)spark * 47.0f, 100.0f);
+                    renderer_draw_rect(bx - 12.0f + (float)((spark * 13) % 22), sy, 3.0f, 3.0f,
                                        1.0f, 0.9f, 0.5f, 0.9f);
                 }
             } else {
@@ -1577,89 +1962,38 @@ static void draw_shredder(const Boss& boss) {
         }
     }
 
-    // Twin counter-rotating saw blades.
+    // Twin counter-rotating pixel saw blades (54x54 source, rotated, @2x).
     for (int i = 0; i < 2; i++) {
         float bx = boss.bladeX[i];
         float by = boss.bladeY[i];
-        float R = boss.bladeRadius;
         float spin = boss.spinAngle * (i == 0 ? 1.0f : -1.0f);
-        for (int k = 0; k < 10; k++) {
-            float a = spin + (float)k * TAU_F / 10.0f;
-            float half = 0.17f;
-            float tipX = bx + std::cos(a) * (R + 12.0f);
-            float tipY = by + std::sin(a) * (R + 12.0f);
-            float b1x = bx + std::cos(a - half) * (R - 4.0f);
-            float b1y = by + std::sin(a - half) * (R - 4.0f);
-            float b2x = bx + std::cos(a + half) * (R - 4.0f);
-            float b2y = by + std::sin(a + half) * (R - 4.0f);
-            renderer_draw_triangle(tipX, tipY, b1x, b1y, b2x, b2y, 0.05f, 0.06f, 0.09f, 1.0f);
-        }
-        for (int k = 0; k < 10; k++) {
-            float a = spin + (float)k * TAU_F / 10.0f;
-            float half = 0.14f;
-            float tipX = bx + std::cos(a) * (R + 9.0f);
-            float tipY = by + std::sin(a) * (R + 9.0f);
-            float b1x = bx + std::cos(a - half) * (R - 4.0f);
-            float b1y = by + std::sin(a - half) * (R - 4.0f);
-            float b2x = bx + std::cos(a + half) * (R - 4.0f);
-            float b2y = by + std::sin(a + half) * (R - 4.0f);
-            renderer_draw_triangle(tipX, tipY, b1x, b1y, b2x, b2y, 0.82f, 0.87f, 0.97f, 1.0f);
-        }
-        renderer_draw_circle(bx, by, R + 1.0f, 0.05f, 0.06f, 0.09f, 1.0f);
-        renderer_draw_circle(bx, by, R, 0.74f, 0.80f, 0.92f, 1.0f);
-        renderer_draw_circle(bx, by, R - 7.0f, 0.50f, 0.55f, 0.68f, 1.0f);
-        renderer_draw_circle(bx, by, R - 17.0f, 0.36f, 0.40f, 0.52f, 1.0f);
-        for (int k = 0; k < 4; k++) {
-            float a = spin + (float)k * TAU_F / 4.0f + 0.4f;
-            renderer_draw_circle(bx + std::cos(a) * (R - 12.0f), by + std::sin(a) * (R - 12.0f),
-                                 3.5f, 0.14f, 0.16f, 0.22f, 0.9f);
-        }
-        renderer_draw_circle(bx, by, 11.0f, 0.05f, 0.06f, 0.09f, 1.0f);
-        renderer_draw_circle(bx, by, 9.0f, 0.62f, 0.42f, 0.26f, 1.0f);
-        renderer_draw_circle(bx, by, 4.0f, 0.86f, 0.64f, 0.40f, 1.0f);
-        renderer_draw_circle(bx - 3.0f, by - 3.0f, 2.0f, 1.0f, 1.0f, 1.0f, 0.6f);
+        sprite_draw_rotated(sp.shredBlade, bx, by, 2.0f, spin, false);
     }
 
-    // Carriage block.
-    float cw = 140.0f;
-    float ch = 74.0f;
-    float cl = mx - cw * 0.5f;
-    float ct = cy - ch * 0.5f;
-    renderer_draw_rect(cl - 3.0f, ct - 3.0f, cw + 6.0f, ch + 6.0f, 0.05f, 0.06f, 0.09f, 1.0f);
-    renderer_draw_rect(cl, ct, cw, ch, 0.33f, 0.37f, 0.48f, 1.0f);
-    renderer_draw_rect(cl, ct, cw, 7.0f, 0.56f, 0.62f, 0.78f, 1.0f);
-    renderer_draw_rect(cl, ct + ch - 9.0f, cw, 9.0f, 0.22f, 0.25f, 0.33f, 1.0f);
-    renderer_draw_rect(cl, ct + 12.0f, cw, 7.0f, 0.62f, 0.42f, 0.26f, 1.0f);
-    renderer_draw_rect(cl, ct + 12.0f, cw, 2.0f, 0.85f, 0.64f, 0.40f, 1.0f);
-    renderer_draw_rect(cl, ct + ch - 17.0f, cw, 6.0f, 0.50f, 0.34f, 0.22f, 1.0f);
-    for (int s = -1; s <= 1; s += 2) {
-        draw_bolt(mx + (float)s * 58.0f, ct + 30.0f, 4.0f, 0.60f, 0.64f, 0.76f);
-        for (int v = 0; v < 3; v++) {
-            renderer_draw_rect(mx + (float)s * 54.0f - 10.0f, ct + 42.0f + (float)v * 7.0f,
-                               20.0f, 3.0f, 0.10f, 0.11f, 0.15f, 0.9f);
-        }
-    }
-    draw_hazard_stripes(cl + 4.0f, ct + 22.0f, 22.0f, 7.0f, 1.0f);
-    draw_hazard_stripes(cl + cw - 26.0f, ct + 22.0f, 22.0f, 7.0f, 1.0f);
+    // Carriage housing (pixel sprite 70x38 @2x = 140x76).
+    renderer_draw_rect(mx - 73.0f, cy - 41.0f, 146.0f, 82.0f, 0.05f, 0.06f, 0.09f, 1.0f);
+    sprite_draw(sp.shredCarriage, mx - 70.0f, cy - 38.0f, 2.0f, false);
 
-    // Motor core (weak point) between the blades.
-    float coreR = 26.0f;
+    // Motor core (weak point) between the blades (34x28 sprite @2x).
     if (boss.weakPointExposed) {
         float pulse = 0.5f + 0.5f * std::sin(boss.age * 9.0f);
-        renderer_draw_circle(mx, cy, 40.0f + 4.0f * pulse, 1.0f, 0.5f, 0.15f, 0.18f + 0.06f * pulse);
-        renderer_draw_circle(mx, cy, 31.0f, 1.0f, 0.55f, 0.2f, 0.25f);
-        renderer_draw_circle(mx, cy, coreR + 2.0f, 0.06f, 0.06f, 0.10f, 1.0f);
-        renderer_draw_circle(mx, cy, coreR, 0.55f, 0.16f, 0.08f, 1.0f);
-        renderer_draw_circle(mx, cy, coreR - 6.0f, 1.0f, 0.45f, 0.12f, 1.0f);
-        renderer_draw_circle(mx, cy, coreR - 13.0f, 1.0f, 0.78f, 0.30f, 1.0f);
-        renderer_draw_circle(mx - 5.0f, cy - 5.0f, 6.0f, 1.0f, 0.95f, 0.75f, 0.95f);
+        draw_pixel_ring(mx, cy, 40.0f + 4.0f * pulse, 8.0f, 1.0f, 0.5f, 0.15f, 0.18f + 0.06f * pulse);
+        draw_pixel_ring(mx, cy, 33.0f, 6.0f, 1.0f, 0.55f, 0.2f, 0.28f);
+        sprite_draw(sp.shredCoreOpen, mx - 34.0f, cy - 28.0f, 2.0f, false);
+        // Chunky rotating heat vanes over the molten core.
         for (int k = 0; k < 3; k++) {
             float a = boss.spinAngle * 2.0f + (float)k * 2.094f;
-            renderer_draw_line(mx, cy, mx + std::cos(a) * (coreR - 8.0f),
-                               cy + std::sin(a) * (coreR - 8.0f), 4.0f, 0.45f, 0.1f, 0.05f, 0.8f);
+            for (float d = 10.0f; d <= 20.0f; d += 5.0f) {
+                float vx = mx + std::cos(a) * d;
+                float vy = cy - 1.0f + std::sin(a) * d;
+                float s = 6.0f - d * 0.12f;
+                renderer_draw_rect(std::floor(vx / 2.0f) * 2.0f - s * 0.5f,
+                                   std::floor(vy / 2.0f) * 2.0f - s * 0.5f,
+                                   s, s, 0.45f, 0.1f, 0.05f, 0.8f);
+            }
         }
         if (boss.hitFlashTimer > 0.0f) {
-            renderer_draw_circle(mx, cy, coreR, 1.0f, 0.95f, 0.85f, 0.55f);
+            renderer_draw_rect(mx - 34.0f, cy - 28.0f, 68.0f, 56.0f, 1.0f, 0.95f, 0.85f, 0.38f);
         }
         float healthFraction = (float)boss.health / (float)boss.maxHealth;
         int cracks = (int)((1.0f - healthFraction) * 7.0f);
@@ -1675,24 +2009,13 @@ static void draw_shredder(const Boss& boss) {
             renderer_draw_rect(ex, ey, 3.0f, 3.0f, 1.0f, 0.72f, 0.30f, 0.85f * (1.0f - life));
         }
     } else {
-        renderer_draw_rect(mx - 34.0f, cy - 28.0f, 68.0f, 56.0f, 0.05f, 0.06f, 0.09f, 1.0f);
-        renderer_draw_rect(mx - 31.0f, cy - 25.0f, 62.0f, 50.0f, 0.24f, 0.27f, 0.36f, 1.0f);
-        renderer_draw_rect(mx - 31.0f, cy - 25.0f, 62.0f, 4.0f, 0.44f, 0.49f, 0.62f, 1.0f);
-        for (int s = -1; s <= 1; s += 2) {
-            for (int v = 0; v < 5; v++) {
-                renderer_draw_rect(mx + (float)s * 7.0f - 4.0f, cy - 17.0f + (float)v * 7.0f,
-                                   8.0f, 4.0f, 0.08f, 0.09f, 0.13f, 0.95f);
-            }
-        }
-        draw_bolt(mx - 26.0f, cy - 19.0f, 3.0f, 0.55f, 0.60f, 0.72f);
-        draw_bolt(mx + 26.0f, cy - 19.0f, 3.0f, 0.55f, 0.60f, 0.72f);
-        draw_bolt(mx - 26.0f, cy + 19.0f, 3.0f, 0.55f, 0.60f, 0.72f);
-        draw_bolt(mx + 26.0f, cy + 19.0f, 3.0f, 0.55f, 0.60f, 0.72f);
+        renderer_draw_rect(mx - 37.0f, cy - 31.0f, 74.0f, 62.0f, 0.05f, 0.06f, 0.09f, 1.0f);
+        sprite_draw(sp.shredCore, mx - 34.0f, cy - 28.0f, 2.0f, false);
         float pulse = 0.5f + 0.5f * std::sin(boss.age * 7.0f);
         renderer_draw_rect(mx - 10.0f, cy - 3.0f, 20.0f, 6.0f, 1.0f, 0.3f, 0.15f, 0.4f + 0.4f * pulse);
+        renderer_draw_rect(mx - 6.0f, cy - 1.0f, 12.0f, 2.0f, 1.0f, 0.75f, 0.4f, 0.5f + 0.4f * pulse);
     }
 }
-
 
 // ---------------------------------------------------------------------------
 // Pixel-art machine helpers (shared by the three print-head bosses)
@@ -2056,6 +2379,23 @@ static void draw_jelly(const Boss& boss) {
 // Public draw entry points
 // ---------------------------------------------------------------------------
 
+void boss_draw_fx(const Boss& boss) {
+    for (int i = 0; i < MAX_BOSS_FX; i++) {
+        const BossFxParticle& p = boss.fx[i];
+        if (p.life <= 0.0f) continue;
+        float ratio = p.maxLife > 0.0f ? p.life / p.maxLife : 0.0f;
+        float s = p.size * (0.45f + 0.55f * ratio);
+        if (s < 2.0f) s = 2.0f;
+        float alpha = ratio > 1.0f ? 1.0f : ratio;
+        renderer_draw_rect(p.x - s * 0.5f, p.y - s * 0.5f, s, s, p.r, p.g, p.b, alpha);
+        if (s >= 4.0f) {
+            float c = s * 0.42f;
+            renderer_draw_rect(p.x - c * 0.5f, p.y - c * 0.5f, c, c,
+                               1.0f, 1.0f, 1.0f, alpha * 0.55f);
+        }
+    }
+}
+
 void boss_draw(const Boss& boss) {
     switch (boss.type) {
         case BossType::Embosser: draw_embosser(boss); break;
@@ -2073,13 +2413,48 @@ void boss_draw_shots(const Boss& boss) {
         const BossShot& s = boss.shots[i];
         if (!s.active) continue;
         if (s.type == BossShotType::InkOrb) {
-            renderer_draw_circle(s.x, s.y, s.radius + 5.0f, s.r, s.g, s.b, 0.20f);
-            renderer_draw_circle(s.x, s.y, s.radius + 1.5f, 0.06f, 0.06f, 0.10f, 1.0f);
-            renderer_draw_circle(s.x, s.y, s.radius, s.r, s.g, s.b, 1.0f);
-            renderer_draw_circle(s.x - s.radius * 0.3f, s.y - s.radius * 0.3f,
-                                 s.radius * 0.42f, 1.0f, 1.0f, 1.0f, 0.85f);
-            renderer_draw_circle(s.x - s.velocityX * 0.012f, s.y - s.velocityY * 0.012f,
-                                 s.radius * 0.45f, s.r, s.g, s.b, 0.55f);
+            if (boss.type == BossType::InkHydra || boss.type == BossType::Embosser) {
+                // Chunky 8x8 pixel ink blob (2 px per cell), tinted by shot color.
+                static const char* ORB[8] = {
+                    "..####..",
+                    ".#bbbb#.",
+                    "#bllllb#",
+                    "#blwwlb#",
+                    "#blwwlb#",
+                    "#bllllb#",
+                    ".#bbbb#.",
+                    "..####..",
+                };
+                float lr = s.r * 0.35f + 0.65f;
+                float lg = s.g * 0.35f + 0.65f;
+                float lb = s.b * 0.35f + 0.65f;
+                float tx = s.x - s.velocityX * 0.014f - 4.0f;
+                float ty = s.y - s.velocityY * 0.014f - 4.0f;
+                renderer_draw_rect(tx, ty, 8.0f, 8.0f, s.r, s.g, s.b, 0.45f);
+                renderer_draw_rect(s.x - 13.0f, s.y - 13.0f, 26.0f, 26.0f, s.r, s.g, s.b, 0.12f);
+                for (int row = 0; row < 8; row++) {
+                    for (int col = 0; col < 8; col++) {
+                        float cr, cg, cb, ca;
+                        switch (ORB[row][col]) {
+                            case '#': cr = 0.06f; cg = 0.06f; cb = 0.10f; ca = 1.0f; break;
+                            case 'b': cr = s.r; cg = s.g; cb = s.b; ca = 1.0f; break;
+                            case 'l': cr = lr; cg = lg; cb = lb; ca = 1.0f; break;
+                            case 'w': cr = 1.0f; cg = 1.0f; cb = 1.0f; ca = 0.90f; break;
+                            default: continue;
+                        }
+                        renderer_draw_rect(s.x - 8.0f + (float)col * 2.0f, s.y - 8.0f + (float)row * 2.0f,
+                                           2.0f, 2.0f, cr, cg, cb, ca);
+                    }
+                }
+            } else {
+                renderer_draw_circle(s.x, s.y, s.radius + 5.0f, s.r, s.g, s.b, 0.20f);
+                renderer_draw_circle(s.x, s.y, s.radius + 1.5f, 0.06f, 0.06f, 0.10f, 1.0f);
+                renderer_draw_circle(s.x, s.y, s.radius, s.r, s.g, s.b, 1.0f);
+                renderer_draw_circle(s.x - s.radius * 0.3f, s.y - s.radius * 0.3f,
+                                     s.radius * 0.42f, 1.0f, 1.0f, 1.0f, 0.85f);
+                renderer_draw_circle(s.x - s.velocityX * 0.012f, s.y - s.velocityY * 0.012f,
+                                     s.radius * 0.45f, s.r, s.g, s.b, 0.55f);
+            }
         } else if (s.type == BossShotType::Grenade) {
             float R = s.radius;
             float blink = 0.5f + 0.5f * std::sin(boss.age * 16.0f);
@@ -2091,36 +2466,12 @@ void boss_draw_shots(const Boss& boss) {
             renderer_draw_circle(s.x - R * 0.4f, s.y - R * 0.4f, R * 0.22f, 1.0f, 1.0f, 1.0f, 0.8f);
             renderer_draw_circle(s.x, s.y - R - 3.0f, 2.0f + 1.5f * blink, 1.0f, 0.85f, 0.40f, 0.5f + 0.5f * blink);
         } else {
-            float R = s.radius;
-            for (int k = 0; k < 6; k++) {
-                float a = s.spin + (float)k * PI_F / 3.0f;
-                float half = 0.26f;
-                float tipX = s.x + std::cos(a) * (R + 5.0f);
-                float tipY = s.y + std::sin(a) * (R + 5.0f);
-                float b1x = s.x + std::cos(a - half) * (R - 3.0f);
-                float b1y = s.y + std::sin(a - half) * (R - 3.0f);
-                float b2x = s.x + std::cos(a + half) * (R - 3.0f);
-                float b2y = s.y + std::sin(a + half) * (R - 3.0f);
-                renderer_draw_triangle(tipX, tipY, b1x, b1y, b2x, b2y, 0.05f, 0.06f, 0.09f, 1.0f);
-            }
-            for (int k = 0; k < 6; k++) {
-                float a = s.spin + (float)k * PI_F / 3.0f;
-                float half = 0.20f;
-                float tipX = s.x + std::cos(a) * (R + 2.5f);
-                float tipY = s.y + std::sin(a) * (R + 2.5f);
-                float b1x = s.x + std::cos(a - half) * (R - 3.0f);
-                float b1y = s.y + std::sin(a - half) * (R - 3.0f);
-                float b2x = s.x + std::cos(a + half) * (R - 3.0f);
-                float b2y = s.y + std::sin(a + half) * (R - 3.0f);
-                renderer_draw_triangle(tipX, tipY, b1x, b1y, b2x, b2y, s.r, s.g, s.b, 1.0f);
-            }
-            renderer_draw_circle(s.x, s.y, R, 0.05f, 0.06f, 0.09f, 1.0f);
-            renderer_draw_circle(s.x, s.y, R - 1.5f, s.r, s.g, s.b, 1.0f);
-            renderer_draw_circle(s.x, s.y, R * 0.55f, 0.34f, 0.38f, 0.48f, 1.0f);
-            renderer_draw_circle(s.x, s.y, R * 0.28f, 0.85f, 0.55f, 0.25f, 1.0f);
-            renderer_draw_line(s.x - std::cos(s.spin) * R * 0.7f, s.y - std::sin(s.spin) * R * 0.7f,
-                               s.x + std::cos(s.spin) * R * 0.7f, s.y + std::sin(s.spin) * R * 0.7f,
-                               2.0f, 1.0f, 1.0f, 1.0f, 0.35f);
+            // Flying saw blade: rotated 10x10 pixel sprite @2x.
+            const BossSpriteSet& sp = boss_sprites_get();
+            renderer_draw_rect(s.x - s.radius - 2.0f, s.y - s.radius - 2.0f,
+                               (s.radius + 2.0f) * 2.0f, (s.radius + 2.0f) * 2.0f,
+                               s.r, s.g, s.b, 0.10f);
+            sprite_draw_rotated(sp.shredShot, s.x, s.y, 2.0f, s.spin, false);
         }
     }
 }
